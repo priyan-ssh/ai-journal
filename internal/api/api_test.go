@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -11,8 +12,10 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/priyan-ssh/ai-journal/internal/store"
+	"github.com/priyan-ssh/ai-journal/internal/vault"
 )
 
 const (
@@ -23,6 +26,9 @@ const (
 	jsonCT = "application/json"
 	origin = "http://127.0.0.1:47421"
 )
+
+// fastKDF is the weakest Argon2id setting the vault accepts, to keep tests quick.
+var fastKDF = &vault.KDFParams{MemoryKiB: 64 * 1024, Iterations: 1, Parallelism: 2}
 
 type env struct {
 	srv  *Server
@@ -37,19 +43,33 @@ func newEnv(t *testing.T, withStore bool) *env {
 		"assets/app-1.js": {Data: []byte("console.log(1)")},
 		"favicon.svg":     {Data: []byte("<svg/>")},
 	}
-	srv := New(Options{
-		Port:   port,
-		UI:     ui,
-		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	})
+	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	// A fresh data folder needs setup; the vault never creates a journal by itself.
+	vlt, err := vault.New(t.Context(), t.TempDir(), vault.Options{Logger: log, KDF: fastKDF, CheckEvery: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { vlt.Shutdown(context.Background()) })
 	if withStore {
-		st, err := store.Open(t.Context(), t.TempDir(), nil)
+		if err := vlt.SetupPlain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		// A journal that is locked: encrypted at setup, then locked again.
+		p, err := vlt.Begin(false, []byte("correct horse battery staple"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { st.Close() })
-		srv.SetStore(st)
+		parts := strings.Split(string(p.RecoveryKey), "-")
+		groups := [][]byte{[]byte(parts[p.ConfirmGroups[0]-1]), []byte(parts[p.ConfirmGroups[1]-1])}
+		if _, err := vlt.Confirm(t.Context(), false, p.Token, groups); err != nil {
+			t.Fatal(err)
+		}
+		if err := vlt.Lock(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 	}
+	srv := New(Options{Port: port, UI: ui, Logger: log, Vault: vlt})
 	return &env{srv: srv, logs: logs}
 }
 
@@ -200,8 +220,8 @@ func TestWritesNeedCustomHeaderAndJSON(t *testing.T) {
 			t.Errorf("%s with wrong header value: status %d", r.method, w.Code)
 		}
 	}
-	if _, err := e.srv.store.Load().GetEntry(t.Context(), created.ID); err != nil {
-		t.Errorf("entry was deleted by a request that should have been refused: %v", err)
+	if w := e.do(req{method: "GET", path: "/api/entries/" + created.ID}); w.Code != 200 {
+		t.Errorf("entry was deleted by a request that should have been refused: %d", w.Code)
 	}
 
 	for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", "multipart/form-data", ""} {
@@ -509,7 +529,12 @@ func TestNoJournalTextInLogs(t *testing.T) {
 
 func TestStoreFailureIsLoggedWithoutContent(t *testing.T) {
 	e := newEnv(t, true)
-	if err := e.srv.store.Load().Close(); err != nil {
+	_, st, release, err := e.srv.vault.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
 	w := e.post(`{"title":"` + marker + `","content":"` + marker + `"}`)

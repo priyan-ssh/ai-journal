@@ -23,6 +23,7 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    # Encryption (a later milestone) locks key memory in RAM.
+    # Encryption keeps keys in locked memory (mlock), so they are never swapped
+    # out. Rootless Podman caps this at 8 MiB, which is plenty.
     ulimits:
       memlock: -1

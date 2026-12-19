@@ -1,5 +1,10 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { ApiError, getHealth, listEntries, type EntrySummary } from "./api";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { ApiError, listEntries, type EntrySummary, type VaultState, type VaultStatus } from "./api";
+import { Security } from "./vault/Security";
+import { lockNow, useActivityReporter, useVaultStatus } from "./vault/session";
+import { Button } from "./vault/ui";
+import { VaultGate } from "./vault/VaultGate";
 
 export default function App() {
   return (
@@ -17,28 +22,85 @@ export default function App() {
         </div>
       </header>
       <main id="main" className="mx-auto max-w-3xl px-4 py-8">
-        <h2 className="mb-4 text-sm font-medium uppercase tracking-wide text-stone-600 dark:text-stone-400">Entries</h2>
-        <EntryList />
+        <VaultGate>{(status) => <Journal status={status} />}</VaultGate>
       </main>
     </div>
   );
 }
 
+function Journal({ status }: { status: VaultStatus }) {
+  const qc = useQueryClient();
+  const [view, setView] = useState<"entries" | "security">("entries");
+  const [lockError, setLockError] = useState<string | null>(null);
+  // Typing and clicking count as use; background polling does not.
+  useActivityReporter(status.encrypted);
+
+  async function lock() {
+    setLockError(null);
+    try {
+      await lockNow(qc);
+    } catch (e) {
+      setLockError(e instanceof Error ? e.message : "Could not lock.");
+    }
+  }
+
+  return (
+    <>
+      {status.notice && (
+        <p role="status" className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
+          {status.notice}
+        </p>
+      )}
+      <nav aria-label="Journal" className="mb-6 flex flex-wrap items-center gap-2">
+        <Button variant="secondary" aria-pressed={view === "entries"} onClick={() => setView("entries")}>
+          Entries
+        </Button>
+        <Button variant="secondary" aria-pressed={view === "security"} onClick={() => setView("security")}>
+          Security
+        </Button>
+        {status.encrypted && (
+          <Button onClick={() => void lock()} className="ml-auto">
+            Lock now
+          </Button>
+        )}
+      </nav>
+      {lockError && (
+        <p role="alert" className="mb-4 text-sm text-red-800 dark:text-red-200">
+          {lockError}
+        </p>
+      )}
+      {view === "entries" ? (
+        <>
+          <h2 className="mb-4 text-sm font-medium uppercase tracking-wide text-stone-600 dark:text-stone-400">Entries</h2>
+          <EntryList />
+        </>
+      ) : (
+        <Security status={status} />
+      )}
+    </>
+  );
+}
+
+const statusLabels: Record<VaultState, string> = {
+  needs_setup: "Journal not set up",
+  locked: "Journal locked",
+  open: "Journal open",
+  working: "Working",
+  problem: "Needs attention",
+};
+
+// Uses the same status as the page below it, so the two never disagree.
 function ServerStatus() {
-  const { data, isPending, isError } = useQuery({
-    queryKey: ["health"],
-    queryFn: getHealth,
-    refetchInterval: 15_000,
-  });
+  const { data, isError } = useVaultStatus();
 
   let label = "Checking server";
   let dot = "bg-stone-400";
   if (isError) {
     label = "Server unreachable";
     dot = "bg-red-600 dark:bg-red-500";
-  } else if (!isPending && data) {
-    label = data.locked ? "Journal locked" : "Server running";
-    dot = data.locked ? "bg-amber-500" : "bg-emerald-600 dark:bg-emerald-500";
+  } else if (data) {
+    label = statusLabels[data.state];
+    dot = data.state === "open" ? "bg-emerald-600 dark:bg-emerald-500" : "bg-amber-500";
   }
 
   // The text carries the meaning; the dot is decoration.

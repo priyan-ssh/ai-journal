@@ -2,7 +2,7 @@
 
 A private, local-first journal. A single Go server keeps your entries in a local SQLite database and serves a web UI that is built into the binary. It runs in a container and listens on `127.0.0.1` only; there is no setting to change that.
 
-**Status: early development.** Today it has the server, the database and a read-only entry list. Writing entries in the UI, mood logging, photos, encryption and backups are planned but not built. Do not rely on it for real data yet.
+**Status: early development.** Today it has the server, the database, optional encryption (the vault) and a read-only entry list. Writing entries in the UI, mood logging, photos and backups are planned but not built. Do not rely on it for real data yet.
 
 ## Run
 
@@ -18,7 +18,39 @@ podman compose -f compose.yaml -f compose.podman.yaml up -d --build
 
 Open <http://127.0.0.1:47421>. The port is `AI_JOURNAL_PORT` in `.env`.
 
-Data lives in `DATA_DIR`, readable only by you (`0700` folder, `0600` files). Before the database schema is upgraded, the server saves a copy next to it as `journal.pre-v<N>.<time>.db`. Only one server can use a data folder at a time.
+Data lives in `DATA_DIR`, readable only by you (`0700` folder, `0600` files). Only one server can use a data folder at a time.
+
+## First run, unlock and recovery
+
+The first time you open the page, the journal does not exist yet and the app asks what you want:
+
+- **Encrypted (recommended).** You choose a passphrase (at least 12 characters; spaces count, nothing is trimmed, no other rules). The app then shows a **recovery key** once, as 14 groups of 4 characters. Write it down or save it in a password manager that is not on this computer, then retype the two groups the page asks for. Only then is the journal created.
+- **Plain.** The journal is an ordinary SQLite file. Anyone who can read the disk can read it. You can encrypt it later (Security, then "Encrypt this journal"), but encryption cannot be turned off again.
+
+**If you lose both the passphrase and the recovery key, the journal cannot be opened by anyone.** There is no reset. Either one opens it, and the recovery key can also set a new passphrase.
+
+An encrypted journal starts **locked** after every restart and locks itself after 15 minutes without use (clicks, typing and scrolling in the page count; the page checking in the background does not). "Lock now" locks at once. If the machine sleeps, the time asleep counts as idle. Several wrong passphrases in a row make the app wait before the next try (1 s, doubling, at most 30 s); it never locks you out for good.
+
+Encrypting an existing plain journal copies it into a new encrypted file, checks the copy table by table, and only then switches over and deletes the readable files, including the `journal.pre-v*` copies. **Deleting is not erasing:** on an SSD, and in filesystem snapshots (btrfs, for example), pieces of the old readable data can remain until they are overwritten. The only complete fix is to start encrypted. The app checks for free space (about twice the journal's size) before starting, and an interrupted run recovers by itself at the next start.
+
+### Files in the data folder
+
+| File | What it is |
+| --- | --- |
+| `journal.db` | The database. Plain SQLite, or SQLCipher when encrypted (the file header tells which). |
+| `journal.db-wal`, `journal.db-shm` | SQLite's write-ahead log, while the journal is open. Encrypted when the journal is. |
+| `vault.json` | Only when encrypted: the random data key, wrapped once by your passphrase (Argon2id) and once by the recovery key. It holds no readable secret, but **without it the database cannot be opened, so keep it in every backup.** |
+| `journal.pre-v<N>.<time>.db` | A copy made before a schema upgrade. Plain copies are deleted when you encrypt. |
+| `journal.new.db`, `vault.json.tmp` | Exist only during setup, encryption or a passphrase change. If you see them after a crash, start the app: it finishes or undoes the step. |
+| `ai-journal.lock` | Keeps a second server out. |
+
+The app refuses to guess about a folder that does not add up, and tells you what to do on the page. It never creates a new empty journal over something it does not understand, and it never deletes anything in these cases: an encrypted `journal.db` without `vault.json`, a `vault.json` without `journal.db`, a damaged `vault.json`, a plain `journal.db` next to a `vault.json`.
+
+### Key details and limits
+
+- The database key is 256 random bits. Argon2id uses 256 MiB, 3 passes and 4 lanes, which takes about 0.5 s to unlock in the container on the development laptop (a 16-thread machine; expect longer on a slower one). The settings are stored in `vault.json`, checked against sane limits before use, and bound into the encryption so they cannot be quietly weakened.
+- Keys are kept in locked memory (`mlock`) while unlocked and wiped on lock. The server refuses to start if it cannot lock memory. Rootless Podman caps locked memory at 8 MiB, which is enough.
+- Go cannot wipe everything: passphrases pass through the HTTP and JSON layers, the browser, and Argon2's working memory, and the copy SQLCipher keeps inside the database library is outside Go's control. Locking and exit remove what can be removed. Someone who can read the memory of the running, unlocked server can read your journal; encryption protects the files at rest, not a compromised machine.
 
 The `compose.podman.yaml` file makes files in `DATA_DIR` belong to you under rootless Podman. Docker does not need it.
 
@@ -30,7 +62,7 @@ Go tests run in a container, because the database layer needs SQLCipher:
 ./scripts/test.sh -race -count=1 ./...
 ```
 
-The script uses Podman if it is installed, otherwise Docker (set `ENGINE` to choose). Go tests never need the UI to be built.
+The vault tests include crash tests: a child process is killed with SIGKILL at each step of setup, encryption and passphrase change, and the folder must then open with all data. The script uses Podman if it is installed, otherwise Docker (set `ENGINE` to choose). Go tests never need the UI to be built.
 
 ## Develop
 
@@ -38,6 +70,7 @@ The script uses Podman if it is installed, otherwise Docker (set `ENGINE` to cho
 - `internal/sqlite`: database driver setup (SQLCipher, sqlite-vec, FTS5).
 - `internal/store`: migrations (`internal/store/migrations/NNNN_name.sql`) and queries.
 - `internal/api`: HTTP routes and the security middleware.
+- `internal/vault`: keys, lock state, idle lock, and the setup and encrypt steps (see the order of steps in `encrypt.go`).
 - `internal/datadir`: data folder permissions and the single-instance lock.
 - `web`: the React UI (Vite, TypeScript, Tailwind CSS, TanStack Query). Uses pnpm.
 

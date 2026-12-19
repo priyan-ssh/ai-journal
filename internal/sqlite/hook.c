@@ -52,3 +52,17 @@ int aij_clear_pending_key(void) {
     was_used = 0;
     return used;
 }
+
+/*
+ * SQLCipher prints "failed to decrypt" style lines to stderr when a key is
+ * wrong. That is an expected outcome here (a mistyped passphrase), and the
+ * Go error already says it. The log level is process-wide, so one throwaway
+ * connection is enough to set it.
+ */
+void aij_silence_cipher_log(void) {
+    sqlite3 *db = NULL;
+    if (sqlite3_open(":memory:", &db) == SQLITE_OK) {
+        sqlite3_exec(db, "PRAGMA cipher_log_level = NONE", NULL, NULL, NULL);
+    }
+    sqlite3_close(db);
+}

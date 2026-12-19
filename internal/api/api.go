@@ -2,13 +2,14 @@
 package api
 
 import (
+	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"strconv"
-	"sync/atomic"
 
 	"github.com/priyan-ssh/ai-journal/internal/store"
+	"github.com/priyan-ssh/ai-journal/internal/vault"
 )
 
 type Options struct {
@@ -18,6 +19,8 @@ type Options struct {
 	// UI is the built web app. Requests that match no file get its index.html.
 	UI     fs.FS
 	Logger *slog.Logger
+	// Vault decides whether the journal is open. The server owns no database.
+	Vault *vault.Manager
 }
 
 type Server struct {
@@ -25,8 +28,7 @@ type Server struct {
 	ui      fs.FS
 	hosts   map[string]struct{}
 	origins map[string]struct{}
-	// store is nil while the journal is locked or not yet open.
-	store   atomic.Pointer[store.Store]
+	vault   *vault.Manager
 	handler http.Handler
 }
 
@@ -34,6 +36,7 @@ func New(o Options) *Server {
 	s := &Server{
 		log:     o.Logger,
 		ui:      o.UI,
+		vault:   o.Vault,
 		hosts:   map[string]struct{}{},
 		origins: map[string]struct{}{},
 	}
@@ -45,6 +48,7 @@ func New(o Options) *Server {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", s.health)
+	s.vaultRoutes(mux)
 	mux.HandleFunc("POST /api/entries", s.withStore(s.createEntry))
 	mux.HandleFunc("GET /api/entries", s.withStore(s.listEntries))
 	mux.HandleFunc("GET /api/entries/{id}", s.withStore(s.getEntry))
@@ -60,28 +64,37 @@ func New(o Options) *Server {
 	return s
 }
 
-// SetStore makes the journal available. Pass nil to make it unavailable, as
-// when it is locked; API calls that need it then answer 423.
-func (s *Server) SetStore(st *store.Store) { s.store.Store(st) }
-
 func (s *Server) Handler() http.Handler { return s.handler }
 
 type storeHandler func(w http.ResponseWriter, r *http.Request, st *store.Store)
 
 func (s *Server) withStore(h storeHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		st := s.store.Load()
-		if st == nil {
-			writeError(w, http.StatusLocked, codeLocked, "the journal is locked")
+		ctx, st, release, err := s.vault.Acquire(r.Context())
+		if errors.Is(err, vault.ErrBusy) {
+			// Locking or encrypting: the owner is not at fault, and it passes.
+			writeError(w, http.StatusLocked, codeBusy, "the journal is busy locking or encrypting; try again in a moment")
 			return
 		}
-		h(w, r, st)
+		if err != nil {
+			s.writeVaultError(w, err)
+			return
+		}
+		defer release()
+		// Writing is real use; reading may be a background refresh. The UI
+		// reports its own activity (see the activity endpoint).
+		if r.Method != http.MethodGet {
+			s.vault.Touch()
+		}
+		h(w, r.WithContext(ctx), st)
 	}
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	state := s.vault.Status().State
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status": "ok",
-		"locked": s.store.Load() == nil,
+		"locked": state != vault.StateOpen,
+		"state":  state,
 	})
 }

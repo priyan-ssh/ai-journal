@@ -603,3 +603,57 @@ func sortDesc(s []string) {
 		}
 	}
 }
+
+// Open is for existing databases only: a missing file may mean a damaged data
+// folder, so it must never be answered by making a new empty journal.
+func TestOpenNeverCreates(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Open(t.Context(), dir, nil); !errors.Is(err, ErrNoDatabase) {
+		t.Fatalf("Open on an empty folder = %v", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("Open created %d files", len(entries))
+	}
+	// An empty file is not a database either, and is left as it is.
+	if err := os.WriteFile(filepath.Join(dir, DBFile), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(t.Context(), dir, nil); !errors.Is(err, ErrNoDatabase) {
+		t.Fatalf("Open on an empty file = %v", err)
+	}
+	if fi, _ := os.Stat(filepath.Join(dir, DBFile)); fi.Size() != 0 {
+		t.Error("the empty file was written to")
+	}
+}
+
+func TestCreateMakesAMigratedDatabaseAndRefusesToOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "new.db")
+	key := make([]byte, sqlite.KeyLen)
+	rand.Read(key)
+	if err := Create(t.Context(), path, key); err != nil {
+		t.Fatal(err)
+	}
+	for _, side := range []string{"-wal", "-shm"} {
+		if _, err := os.Stat(path + side); err == nil {
+			t.Errorf("a %s file was left behind", side)
+		}
+	}
+	if err := Create(t.Context(), path, key); err == nil {
+		t.Fatal("Create over an existing file succeeded")
+	}
+	if err := os.Rename(path, filepath.Join(dir, DBFile)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(t.Context(), dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if v := userVersion(t, s); v < 1 {
+		t.Errorf("user_version = %d", v)
+	}
+	if _, err := Open(t.Context(), dir, nil); err == nil {
+		t.Error("an encrypted database opened without a key")
+	}
+}

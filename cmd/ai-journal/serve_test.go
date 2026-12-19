@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -23,13 +25,18 @@ const marker = "zebrafish-lighthouse"
 // that waits for a clean exit.
 func start(t *testing.T, dataDir string) (addr string, logs *bytes.Buffer, stop func() error) {
 	t.Helper()
+	return startWith(t, config{dataDir: dataDir})
+}
+
+func startWith(t *testing.T, cfg config) (addr string, logs *bytes.Buffer, stop func() error) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	logs = &bytes.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	readyc := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(ctx, config{dataDir: dataDir}, log, func(a string) { readyc <- a })
+		done <- serve(ctx, cfg, log, func(a string) { readyc <- a })
 	}()
 	select {
 	case addr = <-readyc:
@@ -78,9 +85,25 @@ func request(t *testing.T, method, url, body string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
+// setupPlain does the first-run choice of a journal without encryption.
+func setupPlain(t *testing.T, addr string) {
+	t.Helper()
+	if code, body := request(t, "POST", "http://"+addr+"/api/vault/setup", `{"mode":"plain"}`); code != 200 {
+		t.Fatalf("setup: %d %s", code, body)
+	}
+}
+
 func TestServeEndToEnd(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "data")
 	addr, logs, stop := start(t, dataDir)
+	// A first run waits for the owner's choice and creates no database.
+	if _, err := os.Stat(filepath.Join(dataDir, "journal.db")); err == nil {
+		t.Fatal("journal.db created without setup")
+	}
+	if code, _ := request(t, "POST", "http://"+addr+"/api/entries", `{"content":"x"}`); code != http.StatusLocked {
+		t.Fatalf("entries before setup: %d, want 423", code)
+	}
+	setupPlain(t, addr)
 
 	if !strings.HasPrefix(addr, "127.0.0.1:") {
 		t.Fatalf("listening on %q, want loopback only", addr)
@@ -139,6 +162,7 @@ func TestServeEndToEnd(t *testing.T) {
 func TestDataPersistsAcrossRestart(t *testing.T) {
 	dataDir := t.TempDir()
 	addr, _, stop := start(t, dataDir)
+	setupPlain(t, addr)
 	if code, _ := request(t, "POST", "http://"+addr+"/api/entries",
 		`{"id":"01930000-0000-7000-8000-000000000001","content":"hello"}`); code != 201 {
 		t.Fatalf("create: %d", code)
@@ -198,5 +222,101 @@ func TestConfigFromEnv(t *testing.T) {
 		if _, err := configFromEnv(env(map[string]string{"AI_JOURNAL_PORT": bad})); err == nil {
 			t.Errorf("port %q accepted", bad)
 		}
+	}
+}
+
+// The whole encrypted life of a journal through the real server: setup, use,
+// lock, restart (which comes up locked), unlock, and a clean SIGTERM-style stop.
+func TestEncryptedJournalEndToEnd(t *testing.T) {
+	dataDir := t.TempDir()
+	pass := "correct horse battery staple"
+	addr, logs, stop := start(t, dataDir)
+	base := "http://" + addr
+
+	code, body := request(t, "POST", base+"/api/vault/setup", `{"mode":"begin","passphrase":"`+pass+`"}`)
+	if code != 200 {
+		t.Fatalf("begin: %d %s", code, body)
+	}
+	var b struct {
+		Token       string `json:"token"`
+		RecoveryKey string `json:"recovery_key"`
+		Groups      [2]int `json:"confirm_groups"`
+	}
+	if err := json.Unmarshal([]byte(body), &b); err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(b.RecoveryKey, "-")
+	confirm := fmt.Sprintf(`{"mode":"confirm","token":"%s","groups":["%s","%s"]}`, b.Token, parts[b.Groups[0]-1], parts[b.Groups[1]-1])
+	if code, body := request(t, "POST", base+"/api/vault/setup", confirm); code != 200 {
+		t.Fatalf("confirm: %d %s", code, body)
+	}
+	if code, _ := request(t, "POST", base+"/api/entries", `{"title":"`+marker+`","content":"`+marker+` body"}`); code != 201 {
+		t.Fatalf("create: %d", code)
+	}
+	if code, _ := request(t, "POST", base+"/api/vault/lock", ``); code != 200 {
+		t.Fatalf("lock: %d", code)
+	}
+	if code, _ := request(t, "GET", base+"/api/entries", ""); code != http.StatusLocked {
+		t.Fatalf("entries while locked: %d", code)
+	}
+	if code, _ := request(t, "POST", base+"/api/vault/unlock", `{"passphrase":"`+pass+`"}`); code != 200 {
+		t.Fatalf("unlock: %d", code)
+	}
+	if err := stop(); err != nil { // the same path SIGTERM takes
+		t.Fatalf("shutdown: %v", err)
+	}
+	if wal, err := os.Stat(filepath.Join(dataDir, "journal.db-wal")); err == nil && wal.Size() != 0 {
+		t.Errorf("WAL has %d bytes after a clean shutdown", wal.Size())
+	}
+	for _, secret := range []string{pass, b.RecoveryKey, marker} {
+		if strings.Contains(logs.String(), secret) {
+			t.Errorf("logs contain a secret or journal text")
+		}
+	}
+	entries, _ := os.ReadDir(dataDir)
+	for _, e := range entries {
+		data, _ := os.ReadFile(filepath.Join(dataDir, e.Name()))
+		if bytes.Contains(data, []byte(marker)) || bytes.HasPrefix(data, []byte("SQLite format 3")) {
+			t.Errorf("%s is readable", e.Name())
+		}
+	}
+
+	// A restart comes up locked, and unlocking shows the entry.
+	addr, _, _ = start(t, dataDir)
+	base = "http://" + addr
+	if code, body := request(t, "GET", base+"/api/vault/status", ""); code != 200 || !strings.Contains(body, `"locked"`) {
+		t.Fatalf("status after restart: %d %s", code, body)
+	}
+	if code, _ := request(t, "GET", base+"/api/entries", ""); code != http.StatusLocked {
+		t.Errorf("entries after restart: %d", code)
+	}
+	if code, _ := request(t, "POST", base+"/api/vault/unlock", `{"passphrase":"`+pass+`"}`); code != 200 {
+		t.Fatalf("unlock: %d", code)
+	}
+	if code, body := request(t, "GET", base+"/api/entries", ""); code != 200 || !strings.Contains(body, marker) {
+		t.Errorf("entries after unlock: %d %s", code, body)
+	}
+}
+
+// The idle timer runs on the real clock in the server.
+func TestIdleTimeoutInServer(t *testing.T) {
+	addr, _, _ := startWith(t, config{dataDir: t.TempDir(), idleTimeout: 300 * time.Millisecond})
+	base := "http://" + addr
+	pass := "correct horse battery staple"
+	_, body := request(t, "POST", base+"/api/vault/setup", `{"mode":"begin","passphrase":"`+pass+`"}`)
+	var b struct {
+		Token       string `json:"token"`
+		RecoveryKey string `json:"recovery_key"`
+		Groups      [2]int `json:"confirm_groups"`
+	}
+	json.Unmarshal([]byte(body), &b)
+	parts := strings.Split(b.RecoveryKey, "-")
+	request(t, "POST", base+"/api/vault/setup", fmt.Sprintf(`{"mode":"confirm","token":"%s","groups":["%s","%s"]}`, b.Token, parts[b.Groups[0]-1], parts[b.Groups[1]-1]))
+	if code, _ := request(t, "GET", base+"/api/entries", ""); code != 200 {
+		t.Fatalf("right after setup: %d", code)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if code, _ := request(t, "GET", base+"/api/entries", ""); code != http.StatusLocked {
+		t.Errorf("after the idle timeout: %d", code)
 	}
 }

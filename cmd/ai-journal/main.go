@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strconv"
 	"syscall"
+	"time"
 )
 
 func main() {
@@ -39,6 +40,8 @@ func main() {
 type config struct {
 	dataDir string
 	port    int // 0 picks a free port; only tests use that
+	// idleTimeout is the auto-lock delay; 0 means the default. Tests only.
+	idleTimeout time.Duration
 }
 
 const defaultPort = 47421
