@@ -2,6 +2,7 @@
 /personals/
 
 # Journal data, keys and backups must never be committed
+/data/
 *.db
 *.db-wal
 *.db-shm

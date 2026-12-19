@@ -1,0 +1,11 @@
+.git
+personals
+data
+node_modules
+**/node_modules
+web/dist
+bin
+.env
+.env.*
+*.db
+*.age
