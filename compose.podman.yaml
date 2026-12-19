@@ -1,0 +1,6 @@
+# Extra settings for rootless Podman, used together with compose.yaml. Without
+# keep-id your user id inside the container maps to a different id on the host,
+# and the data files would not belong to you.
+services:
+  ai-journal:
+    userns_mode: keep-id

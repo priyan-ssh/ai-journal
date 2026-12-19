@@ -256,3 +256,15 @@ func TestVacuumInto(t *testing.T) {
 	assertRefused(t, copyPath, newKey(t))
 	checkSearch(t, open(t, copyPath, key))
 }
+
+func TestErrorCode(t *testing.T) {
+	db := open(t, filepath.Join(t.TempDir(), "a.db"), nil)
+	exec(t, db, `CREATE TABLE a (x INTEGER CHECK (x > 0))`)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO a VALUES (-1)`)
+	if code, ok := ErrorCode(err); !ok || code != 275 { // SQLITE_CONSTRAINT_CHECK
+		t.Errorf("ErrorCode = %d, %v; want 275, true", code, ok)
+	}
+	if _, ok := ErrorCode(sql.ErrNoRows); ok {
+		t.Error("ErrorCode found a code in an error that is not from SQLite")
+	}
+}

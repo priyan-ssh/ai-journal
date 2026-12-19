@@ -86,3 +86,13 @@ func (c *connector) Connect(context.Context) (driver.Conn, error) {
 	}
 	return conn, nil
 }
+
+// ErrorCode returns the extended SQLite result code behind err, if there is
+// one. Unlike the error text, it is always safe to log.
+func ErrorCode(err error) (code int, ok bool) {
+	var e sqlite3.Error
+	if !errors.As(err, &e) {
+		return 0, false
+	}
+	return int(e.ExtendedCode), true
+}

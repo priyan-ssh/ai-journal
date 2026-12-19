@@ -1,0 +1,28 @@
+# Run with:  docker compose up -d --build
+# Podman:    podman compose -f compose.yaml -f compose.podman.yaml up -d --build
+# Copy .env.example to .env first.
+services:
+  ai-journal:
+    build: .
+    image: ai-journal:local
+    restart: unless-stopped
+    # Host networking, so a local model server can be reached later. The server
+    # still binds 127.0.0.1 only; nothing here publishes a port.
+    network_mode: host
+    # Files in DATA_DIR are owned by you.
+    user: "${JOURNAL_UID:?copy .env.example to .env}:${JOURNAL_GID:?copy .env.example to .env}"
+    environment:
+      DATA_DIR: /data
+      AI_JOURNAL_PORT: "${AI_JOURNAL_PORT:-47421}"
+    volumes:
+      # :z labels the folder for SELinux and is ignored elsewhere.
+      - ${DATA_DIR:-./data}:/data:z
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    # Encryption (a later milestone) locks key memory in RAM.
+    ulimits:
+      memlock: -1

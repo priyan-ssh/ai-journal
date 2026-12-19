@@ -3,7 +3,7 @@ personals
 data
 node_modules
 **/node_modules
-web/dist
+web/dist/app
 bin
 .env
 .env.*

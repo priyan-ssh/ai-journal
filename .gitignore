@@ -17,4 +17,4 @@ devices.json
 # Build output
 /bin/
 node_modules/
-/web/dist/
+/web/dist/app/
