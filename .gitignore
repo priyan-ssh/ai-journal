@@ -1,0 +1,19 @@
+# Personal planning docs: kept in a separate private repo
+/personals/
+
+# Journal data, keys and backups must never be committed
+*.db
+*.db-wal
+*.db-shm
+*.age
+vault.json
+backup.json
+devices.json
+.env
+.env.*
+!.env.example
+
+# Build output
+/bin/
+node_modules/
+/web/dist/
