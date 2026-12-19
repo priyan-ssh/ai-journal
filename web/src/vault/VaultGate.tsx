@@ -6,8 +6,9 @@ import { Unlock } from "./Unlock";
 import { Button, Panel } from "./ui";
 
 /**
- * Shows the journal only while the vault is open. Whatever else is true, the
- * children are not rendered, so no journal text stays on the screen.
+ * Shows the journal only while the vault is open or was last seen open and the
+ * server is merely out of reach. When the vault is locked, the children are not
+ * rendered, so no journal text stays on the screen.
  */
 export function VaultGate({ children }: { children: (status: VaultStatus) => ReactNode }) {
   const { data, error, isPending, refetch, isRefetching } = useVaultStatus();
@@ -19,7 +20,11 @@ export function VaultGate({ children }: { children: (status: VaultStatus) => Rea
       </p>
     );
   }
-  if (error || !data) {
+  // The server went away while the journal was open: the page stays as it is, so
+  // an editor keeps its text and goes on trying to save. The header says the
+  // server is unreachable. Only a journal that was never seen open shows the panel.
+  const wasOpen = data?.state === "open";
+  if ((error && !wasOpen) || !data) {
     return (
       <Panel title="Cannot reach the journal server">
         <p className="text-sm">{error?.message ?? "No answer."}</p>

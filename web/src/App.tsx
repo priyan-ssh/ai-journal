@@ -1,9 +1,15 @@
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { ApiError, listEntries, type EntrySummary, type VaultState, type VaultStatus } from "./api";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { type VaultState, type VaultStatus } from "./api";
+import { resumeAll } from "./editor/session";
+import { EditorPage, EditStartPage, NewEntryPage } from "./pages/EditorPage";
+import { EntryListPage } from "./pages/EntryListPage";
+import { EntryViewPage } from "./pages/EntryViewPage";
+import { MoodEditPage, MoodPage } from "./pages/MoodPage";
+import { Link, matchRoute, paths, usePath, type Route } from "./router";
 import { Security } from "./vault/Security";
 import { lockNow, useActivityReporter, useVaultStatus } from "./vault/session";
-import { Button } from "./vault/ui";
+import { Button, PageTitle } from "./vault/ui";
 import { VaultGate } from "./vault/VaultGate";
 
 export default function App() {
@@ -13,7 +19,7 @@ export default function App() {
         href="#main"
         className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:rounded focus:bg-indigo-700 focus:px-3 focus:py-2 focus:text-white"
       >
-        Skip to entries
+        Skip to content
       </a>
       <header className="border-b border-stone-200 dark:border-stone-800">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
@@ -30,10 +36,18 @@ export default function App() {
 
 function Journal({ status }: { status: VaultStatus }) {
   const qc = useQueryClient();
-  const [view, setView] = useState<"entries" | "security">("entries");
   const [lockError, setLockError] = useState<string | null>(null);
+  const path = usePath();
+  const route = matchRoute(path);
   // Typing and clicking count as use; background polling does not.
   useActivityReporter(status.encrypted);
+  // The journal was just opened or unlocked: text that could not be saved while it
+  // was locked or the server was away is sent now, without waiting for the next retry.
+  useEffect(() => resumeAll(), []);
+  // Titles say where you are, never what you wrote.
+  useEffect(() => {
+    document.title = `${pageNames[route.name]} · AI Journal`;
+  }, [route.name]);
 
   async function lock() {
     setLockError(null);
@@ -44,6 +58,9 @@ function Journal({ status }: { status: VaultStatus }) {
     }
   }
 
+  const editing = route.name === "write" && route.entryId !== null;
+  const here = (...names: Route["name"][]) => (names.includes(route.name) ? ("page" as const) : undefined);
+  const writing = route.name === "new" || (route.name === "write" && !editing) ? ("page" as const) : undefined;
   return (
     <>
       {status.notice && (
@@ -52,12 +69,18 @@ function Journal({ status }: { status: VaultStatus }) {
         </p>
       )}
       <nav aria-label="Journal" className="mb-6 flex flex-wrap items-center gap-2">
-        <Button variant="secondary" aria-pressed={view === "entries"} onClick={() => setView("entries")}>
+        <NavLink to={paths.entries} current={editing ? "page" : here("entries", "entry", "edit")}>
           Entries
-        </Button>
-        <Button variant="secondary" aria-pressed={view === "security"} onClick={() => setView("security")}>
+        </NavLink>
+        <NavLink to={paths.newEntry} current={writing}>
+          New entry
+        </NavLink>
+        <NavLink to={paths.mood} current={here("mood", "moodEdit")}>
+          Mood
+        </NavLink>
+        <NavLink to={paths.security} current={here("security")}>
           Security
-        </Button>
+        </NavLink>
         {status.encrypted && (
           <Button onClick={() => void lock()} className="ml-auto">
             Lock now
@@ -69,15 +92,62 @@ function Journal({ status }: { status: VaultStatus }) {
           {lockError}
         </p>
       )}
-      {view === "entries" ? (
-        <>
-          <h2 className="mb-4 text-sm font-medium uppercase tracking-wide text-stone-600 dark:text-stone-400">Entries</h2>
-          <EntryList />
-        </>
-      ) : (
-        <Security status={status} />
-      )}
+      <Page route={route} status={status} />
     </>
+  );
+}
+
+const pageNames: Record<Route["name"], string> = {
+  entries: "Entries",
+  new: "New entry",
+  write: "Editor",
+  edit: "Editor",
+  entry: "Entry",
+  mood: "Mood",
+  moodEdit: "Mood",
+  security: "Security",
+  notfound: "Not found",
+};
+
+function Page({ route, status }: { route: Route; status: VaultStatus }) {
+  switch (route.name) {
+    case "entries":
+      return <EntryListPage />;
+    case "new":
+      return <NewEntryPage />;
+    case "write":
+      return <EditorPage draftId={route.draftId} entryId={route.entryId} />;
+    case "edit":
+      return <EditStartPage entryId={route.entryId} />;
+    case "entry":
+      return <EntryViewPage key={route.id} id={route.id} />;
+    case "mood":
+      return <MoodPage />;
+    case "moodEdit":
+      return <MoodEditPage id={route.id} />;
+    case "security":
+      return <Security status={status} />;
+    case "notfound":
+      return (
+        <div className="space-y-3">
+          <PageTitle>Page not found</PageTitle>
+          <Link to={paths.entries} className="underline">
+            Back to entries
+          </Link>
+        </div>
+      );
+  }
+}
+
+function NavLink({ to, current, children }: { to: string; current?: "page"; children: string }) {
+  return (
+    <Link
+      to={to}
+      aria-current={current}
+      className="rounded-md border border-stone-300 px-3 py-1.5 text-sm font-medium hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 aria-[current=page]:bg-stone-200 dark:border-stone-700 dark:hover:bg-stone-900 dark:focus-visible:outline-indigo-400 dark:aria-[current=page]:bg-stone-800"
+    >
+      {children}
+    </Link>
   );
 }
 
@@ -110,104 +180,4 @@ function ServerStatus() {
       {label}
     </p>
   );
-}
-
-function EntryList() {
-  const { data, isPending, error, refetch, isRefetching, hasNextPage, fetchNextPage, isFetchingNextPage } =
-    useInfiniteQuery({
-      queryKey: ["entries"],
-      queryFn: ({ pageParam }) => listEntries(pageParam),
-      initialPageParam: null as string | null,
-      getNextPageParam: (last) => last.next_cursor,
-    });
-
-  if (isPending) {
-    return (
-      <div aria-busy="true" aria-label="Loading entries" role="status">
-        <ul className="space-y-3" aria-hidden="true">
-          {[0, 1, 2].map((i) => (
-            <li key={i} className="h-20 animate-pulse rounded-lg bg-stone-200 motion-reduce:animate-none dark:bg-stone-800" />
-          ))}
-        </ul>
-      </div>
-    );
-  }
-
-  if (error) {
-    const locked = error instanceof ApiError && error.code === "locked";
-    return (
-      <div
-        role="alert"
-        className="rounded-lg border border-red-300 bg-red-50 p-4 text-red-900 dark:border-red-900 dark:bg-red-950 dark:text-red-100"
-      >
-        <p className="font-medium">{locked ? "The journal is locked." : "Could not load entries."}</p>
-        <p className="mt-1 text-sm">{error.message}</p>
-        {!locked && (
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            disabled={isRefetching}
-            className="mt-3 rounded-md bg-red-800 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-800 disabled:opacity-60 dark:bg-red-200 dark:text-red-950 dark:hover:bg-red-100"
-          >
-            {isRefetching ? "Retrying…" : "Try again"}
-          </button>
-        )}
-      </div>
-    );
-  }
-
-  const entries = data.pages.flatMap((p) => p.entries);
-  if (entries.length === 0) {
-    return (
-      <div className="rounded-lg border border-dashed border-stone-300 p-10 text-center dark:border-stone-700">
-        <p className="font-medium">No entries yet</p>
-        <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">Entries you write will show up here.</p>
-      </div>
-    );
-  }
-
-  return (
-    <>
-      <ul className="space-y-3">
-        {entries.map((e) => (
-          <EntryItem key={e.id} entry={e} />
-        ))}
-      </ul>
-      {hasNextPage && (
-        <button
-          type="button"
-          onClick={() => void fetchNextPage()}
-          disabled={isFetchingNextPage}
-          className="mt-4 rounded-md border border-stone-300 px-3 py-1.5 text-sm font-medium hover:bg-stone-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 disabled:opacity-60 dark:border-stone-700 dark:hover:bg-stone-900 dark:focus-visible:outline-indigo-400"
-        >
-          {isFetchingNextPage ? "Loading…" : "Load more"}
-        </button>
-      )}
-    </>
-  );
-}
-
-function EntryItem({ entry }: { entry: EntrySummary }) {
-  return (
-    <li className="rounded-lg border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-stone-900">
-      <article>
-        <header className="flex items-baseline justify-between gap-4">
-          <h3 className="truncate font-medium">{entry.title || "Untitled"}</h3>
-          <time dateTime={entry.entry_date} className="shrink-0 text-sm text-stone-600 dark:text-stone-400">
-            {formatDate(entry.entry_date)}
-          </time>
-        </header>
-        {entry.snippet && (
-          <p className="mt-1 line-clamp-2 text-sm text-stone-700 dark:text-stone-300">{entry.snippet}</p>
-        )}
-      </article>
-    </li>
-  );
-}
-
-// entry_date is a calendar date, so format it without any time zone shift.
-function formatDate(d: string): string {
-  const [y, m, day] = d.split("-").map(Number);
-  if (!y || !m || !day) return d;
-  return new Date(y, m - 1, day).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }

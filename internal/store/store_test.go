@@ -47,6 +47,20 @@ func userVersion(t *testing.T, s *Store) int {
 	return v
 }
 
+// latestVersion is the schema version a fresh database ends at.
+func latestVersion(t *testing.T) int {
+	t.Helper()
+	migrations, err := fs.Sub(embeddedMigrations, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	migs, err := loadMigrations(migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(migs)
+}
+
 func TestEmbeddedMigrationsLoad(t *testing.T) {
 	migrations, err := fs.Sub(embeddedMigrations, "migrations")
 	if err != nil {
@@ -73,8 +87,8 @@ func TestLoadMigrationsRejectsBadNumbering(t *testing.T) {
 func TestMigrateFromEmpty(t *testing.T) {
 	dir := t.TempDir()
 	s := openStore(t, dir)
-	if got := userVersion(t, s); got != 1 {
-		t.Errorf("user_version = %d, want 1", got)
+	if got := userVersion(t, s); got != latestVersion(t) {
+		t.Errorf("user_version = %d, want %d", got, latestVersion(t))
 	}
 	for _, table := range []string{"entries", "mood_logs", "media", "tags", "settings", "index_state", "drafts"} {
 		var n int
@@ -92,8 +106,8 @@ func TestReopenIsNoop(t *testing.T) {
 	s := openStore(t, dir)
 	s.Close()
 	s = openStore(t, dir)
-	if got := userVersion(t, s); got != 1 {
-		t.Errorf("user_version = %d, want 1", got)
+	if got := userVersion(t, s); got != latestVersion(t) {
+		t.Errorf("user_version = %d, want %d", got, latestVersion(t))
 	}
 	if copies, _ := filepath.Glob(filepath.Join(dir, "*.pre-v*")); len(copies) != 0 {
 		t.Errorf("an up-to-date database must not be copied, found %v", copies)

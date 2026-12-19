@@ -165,6 +165,16 @@ func (s *Store) CreateEntry(ctx context.Context, in NewEntry) (entry Entry, crea
 		return Entry{}, false, err
 	}
 	defer tx.Rollback()
+	entry, created, err = insertEntry(ctx, tx, in, now)
+	if err != nil {
+		return Entry{}, false, err
+	}
+	return entry, created, tx.Commit()
+}
+
+// insertEntry writes an entry whose fields are already validated, unless its
+// id exists. Either way it returns the stored row.
+func insertEntry(ctx context.Context, tx *sql.Tx, in NewEntry, now time.Time) (Entry, bool, error) {
 	ts := formatTime(now)
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO entries (`+entryColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
@@ -176,11 +186,8 @@ func (s *Store) CreateEntry(ctx context.Context, in NewEntry) (entry Entry, crea
 	if err != nil {
 		return Entry{}, false, err
 	}
-	entry, err = scanEntry(tx.QueryRowContext(ctx, `SELECT `+entryColumns+` FROM entries WHERE id = ?`, in.ID))
-	if err != nil {
-		return Entry{}, false, err
-	}
-	return entry, n == 1, tx.Commit()
+	entry, err := scanEntry(tx.QueryRowContext(ctx, `SELECT `+entryColumns+` FROM entries WHERE id = ?`, in.ID))
+	return entry, n == 1, err
 }
 
 func (s *Store) GetEntry(ctx context.Context, id string) (Entry, error) {
@@ -262,21 +269,29 @@ func (s *Store) UpdateEntry(ctx context.Context, id string, in EntryUpdate) (Ent
 	if err := validateDate(in.EntryDate); err != nil {
 		return Entry{}, err
 	}
-	expected, err := parseTime(in.ExpectedUpdatedAt)
-	if err != nil {
+	if _, err := parseTime(in.ExpectedUpdatedAt); err != nil {
 		return Entry{}, InvalidError("expected_updated_at must be the updated_at the entry was loaded with")
 	}
-	// Strictly later than what the caller saw, even within the same millisecond.
-	updated := s.now().UTC().Truncate(time.Millisecond)
-	if !updated.After(expected) {
-		updated = expected.Add(time.Millisecond)
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Entry{}, err
 	}
 	defer tx.Rollback()
+	e, err := updateEntry(ctx, tx, id, in, s.now())
+	if err != nil {
+		return Entry{}, err
+	}
+	return e, tx.Commit()
+}
+
+// updateEntry is UpdateEntry for validated input, inside a transaction.
+func updateEntry(ctx context.Context, tx *sql.Tx, id string, in EntryUpdate, now time.Time) (Entry, error) {
+	expected, _ := parseTime(in.ExpectedUpdatedAt)
+	// Strictly later than what the caller saw, even within the same millisecond.
+	updated := now.UTC().Truncate(time.Millisecond)
+	if !updated.After(expected) {
+		updated = expected.Add(time.Millisecond)
+	}
 	res, err := tx.ExecContext(ctx,
 		`UPDATE entries SET title = ?, content = ?, entry_date = ?, updated_at = ? WHERE id = ? AND updated_at = ?`,
 		nullIfEmpty(in.Title), in.Content, in.EntryDate, formatTime(updated), id, in.ExpectedUpdatedAt)
@@ -295,11 +310,7 @@ func (s *Store) UpdateEntry(ctx context.Context, id string, in EntryUpdate) (Ent
 		}
 		return Entry{}, ErrConflict
 	}
-	e, err := scanEntry(tx.QueryRowContext(ctx, `SELECT `+entryColumns+` FROM entries WHERE id = ?`, id))
-	if err != nil {
-		return Entry{}, err
-	}
-	return e, tx.Commit()
+	return scanEntry(tx.QueryRowContext(ctx, `SELECT `+entryColumns+` FROM entries WHERE id = ?`, id))
 }
 
 func (s *Store) DeleteEntry(ctx context.Context, id string) error {

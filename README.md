@@ -2,7 +2,7 @@
 
 A private, local-first journal. A single Go server keeps your entries in a local SQLite database and serves a web UI that is built into the binary. It runs in a container and listens on `127.0.0.1` only; there is no setting to change that.
 
-**Status: early development.** Today it has the server, the database, optional encryption (the vault) and a read-only entry list. Writing entries in the UI, mood logging, photos and backups are planned but not built. Do not rely on it for real data yet.
+**Status: early development.** Today it has the server, the database, optional encryption (the vault), a Markdown editor with autosave and conflict handling, and mood check-ins. Photos and backups are planned but not built, so there is no backup yet: do not rely on it for real data yet.
 
 ## Run
 
@@ -33,6 +33,15 @@ An encrypted journal starts **locked** after every restart and locks itself afte
 
 Encrypting an existing plain journal copies it into a new encrypted file, checks the copy table by table, and only then switches over and deletes the readable files, including the `journal.pre-v*` copies. **Deleting is not erasing:** on an SSD, and in filesystem snapshots (btrfs, for example), pieces of the old readable data can remain until they are overwritten. The only complete fix is to start encrypted. The app checks for free space (about twice the journal's size) before starting, and an interrupted run recovers by itself at the next start.
 
+## Writing and mood
+
+- **Entries** are listed by date, newest first, 30 at a time. Each has a title, a date (your local calendar date; a new entry starts on today), and Markdown text, up to 1 MiB. The editor has a Write and a Preview view. Raw HTML in the text is never rendered, links open only for `http`, `https` and `mailto` (with `noopener noreferrer`), and remote images are never fetched: they show as a link, because loading one would tell that server when you read the entry.
+- **Autosave.** What you type is saved as a *draft* in the journal database (so an encrypted journal keeps it encrypted; nothing goes to the browser's storage) about a second after you stop typing, at least every 2 seconds while you keep typing, when you leave the text box, switch tab, navigate inside the app, or close the page. The line under the editor says what is true: "Saved", "Saving…", or "Not saved" with the reason. **Save** (or Ctrl/Cmd+S) turns the draft into the entry, in one step with deleting the draft. "Saved as a draft" means the text is safe but not yet in your entries.
+- **If something goes wrong.** If the server is unreachable, the editor stays and keeps your text, and saving resumes by itself. If the journal locks (auto-lock, another tab, a restart), the editor and all text are removed from the page; text the server did not have yet is kept in the page's memory only, saved as soon as you unlock, and dropped once saved. After a crash or reload, the page offers the draft again ("You have unsaved text from..."): continue or discard (discarding asks first). Unsaved drafts also appear at the top of the entry list. Closing the tab warns only if text is really unsaved.
+- **Two tabs.** Saving an entry that changed elsewhere is refused, and you see both versions: keep yours, use the other, or save yours as a new entry. The same draft open in two tabs works the same way. Nothing is discarded without your choice.
+- **Mood.** One tap for the score (1 to 5); emotions (suggested or your own), energy, hours slept, a note and a linked entry are optional. Check-ins can be edited and deleted. Editing is last write wins.
+- Deleting an entry asks first. It also deletes its drafts; moods linked to it stay, unlinked.
+
 ### Files in the data folder
 
 | File | What it is |
@@ -62,17 +71,24 @@ Go tests run in a container, because the database layer needs SQLCipher:
 ./scripts/test.sh -race -count=1 ./...
 ```
 
+UI logic (the autosave state machine with a fake clock and failing saves, Markdown safety against hostile input, dates and ids) is checked in a Node container, with nothing installed on the host:
+
+```sh
+./scripts/test-web.sh
+```
+
 The vault tests include crash tests: a child process is killed with SIGKILL at each step of setup, encryption and passphrase change, and the folder must then open with all data. The script uses Podman if it is installed, otherwise Docker (set `ENGINE` to choose). Go tests never need the UI to be built.
 
 ## Develop
 
 - `cmd/ai-journal`: the `serve` command.
 - `internal/sqlite`: database driver setup (SQLCipher, sqlite-vec, FTS5).
-- `internal/store`: migrations (`internal/store/migrations/NNNN_name.sql`) and queries.
+- `internal/store`: migrations (`internal/store/migrations/NNNN_name.sql`) and queries: entries, drafts (autosave, publishing) and mood.
 - `internal/api`: HTTP routes and the security middleware.
 - `internal/vault`: keys, lock state, idle lock, and the setup and encrypt steps (see the order of steps in `encrypt.go`).
 - `internal/datadir`: data folder permissions and the single-instance lock.
-- `web`: the React UI (Vite, TypeScript, Tailwind CSS, TanStack Query). Uses pnpm.
+- `web`: the React UI (Vite, TypeScript, Tailwind CSS, TanStack Query, CodeMirror 6, react-markdown). Uses pnpm. `src/editor/autosave.ts` is the autosave state machine, with no React in it; `src/editor/session.ts` keeps the open editor's unsaved text in memory.
+- The page's security policy has no `'unsafe-inline'` for styles. CodeMirror normally injects `<style>` elements, so the editor lives in a shadow root, where it uses a constructable stylesheet instead, which the policy does not govern.
 
 To work on the UI with live reload, run the server and then the dev server:
 
@@ -80,7 +96,7 @@ To work on the UI with live reload, run the server and then the dev server:
 # terminal 1: the server, from a container run or a build of cmd/ai-journal
 # terminal 2:
 cd web && pnpm install && pnpm dev     # http://127.0.0.1:5173, proxies /api to the server
-pnpm typecheck && pnpm build           # type check; production build into web/dist/app
+pnpm typecheck && pnpm test && pnpm build   # type check, unit tests, production build into web/dist/app
 ```
 
 `pnpm dev` talks to the server on `AI_JOURNAL_PORT` (default 47421). The server only accepts its own `Host` and `Origin`; the dev proxy rewrites them, so the server needs no development mode.

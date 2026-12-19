@@ -54,6 +54,16 @@ func New(o Options) *Server {
 	mux.HandleFunc("GET /api/entries/{id}", s.withStore(s.getEntry))
 	mux.HandleFunc("PUT /api/entries/{id}", s.withStore(s.updateEntry))
 	mux.HandleFunc("DELETE /api/entries/{id}", s.withStore(s.deleteEntry))
+	mux.HandleFunc("GET /api/drafts", s.withStore(s.listDrafts))
+	mux.HandleFunc("GET /api/drafts/{id}", s.withStore(s.getDraft))
+	mux.HandleFunc("PUT /api/drafts/{id}", s.withStore(s.putDraft))
+	mux.HandleFunc("DELETE /api/drafts/{id}", s.withStore(s.deleteDraft))
+	mux.HandleFunc("POST /api/drafts/{id}/publish", s.withStore(s.publishDraft))
+	mux.HandleFunc("POST /api/mood", s.withStore(s.createMood))
+	mux.HandleFunc("GET /api/mood", s.withStore(s.listMoods))
+	mux.HandleFunc("GET /api/mood/{id}", s.withStore(s.getMood))
+	mux.HandleFunc("PUT /api/mood/{id}", s.withStore(s.updateMood))
+	mux.HandleFunc("DELETE /api/mood/{id}", s.withStore(s.deleteMood))
 	// Without this, unknown API paths would fall through to the UI.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, codeNotFound, "no such endpoint")

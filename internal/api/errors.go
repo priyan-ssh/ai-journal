@@ -21,6 +21,9 @@ const (
 	codeInvalid         = "invalid_request"
 	codeNotFound        = "not_found"
 	codeConflict        = "conflict"
+	codeDraftTaken      = "draft_taken"
+	codeStaleDraft      = "stale_draft"
+	codeEntryGone       = "entry_gone"
 	codeLocked          = "locked"
 	codeNeedsSetup      = "needs_setup"
 	codeVaultProblem    = "vault_problem"
@@ -67,7 +70,13 @@ func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 	case errors.As(err, &invalid):
 		writeError(w, http.StatusBadRequest, codeInvalid, invalid.Error())
 	case errors.Is(err, store.ErrNotFound):
-		writeError(w, http.StatusNotFound, codeNotFound, "not found")
+		writeError(w, http.StatusNotFound, codeNotFound, "not found: it does not exist, or was already deleted")
+	case errors.Is(err, store.ErrEntryGone):
+		writeError(w, http.StatusNotFound, codeEntryGone, "the entry no longer exists")
+	case errors.Is(err, store.ErrDraftTaken):
+		writeError(w, http.StatusConflict, codeDraftTaken, "this draft is being edited somewhere else")
+	case errors.Is(err, store.ErrStale):
+		writeError(w, http.StatusConflict, codeStaleDraft, "a newer save of this draft already exists")
 	case errors.Is(err, store.ErrConflict):
 		writeError(w, http.StatusConflict, codeConflict, "the entry was changed since it was loaded")
 	default:

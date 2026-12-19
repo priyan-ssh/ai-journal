@@ -89,3 +89,99 @@ export function Panel({ title, children }: { title: string; children: ReactNode 
     </section>
   );
 }
+
+export const fieldClass =
+  "mt-1 block w-full rounded-md border border-stone-300 bg-white px-3 py-2 text-sm dark:border-stone-700 dark:bg-stone-900 " + focusRing;
+
+export function TextAreaField({
+  label,
+  hint,
+  ...props
+}: React.TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string; hint?: string }) {
+  const id = useId();
+  return (
+    <div>
+      <label htmlFor={id} className="block text-sm font-medium">
+        {label}
+      </label>
+      <textarea id={id} aria-describedby={hint ? `${id}-hint` : undefined} {...props} className={fieldClass} />
+      {hint && (
+        <p id={`${id}-hint`} className="mt-1 text-sm text-stone-600 dark:text-stone-400">
+          {hint}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A modal question, on the browser's own <dialog>: it traps focus, closes on
+ * Escape and gives focus back. It is shown as soon as it is rendered. Cancel
+ * has focus first, because what asks for this is usually a deletion.
+ */
+export function ConfirmDialog({
+  title,
+  children,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+  busy,
+}: {
+  title: string;
+  children: ReactNode;
+  confirmLabel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+  busy?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  useEffect(() => {
+    const d = ref.current;
+    // Focus goes back to what had it, since this dialog is removed, not just closed.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (d && !d.open) d.showModal();
+    return () => {
+      if (d?.open) d.close();
+      if (opener?.isConnected) opener.focus();
+    };
+  }, []);
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={`${id}-t`}
+      aria-describedby={`${id}-d`}
+      onCancel={(e) => {
+        e.preventDefault();
+        onCancel();
+      }}
+      className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-lg border border-stone-300 bg-white p-6 text-stone-900 backdrop:bg-black/60 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-100"
+    >
+      <h2 id={`${id}-t`} className="text-lg font-semibold">
+        {title}
+      </h2>
+      <div id={`${id}-d`} className="mt-2 text-sm text-stone-700 dark:text-stone-300">
+        {children}
+      </div>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button variant="secondary" autoFocus onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+        <Button variant="danger" onClick={onConfirm} disabled={busy}>
+          {confirmLabel}
+        </Button>
+      </div>
+    </dialog>
+  );
+}
+
+/** The heading of a page. Focus moves to it when the page appears, so keyboard and screen reader users know it changed. */
+export function PageTitle({ children, id }: { children: ReactNode; id?: string }) {
+  const ref = useRef<HTMLHeadingElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  return (
+    <h2 ref={ref} id={id} tabIndex={-1} className="text-xl font-semibold tracking-tight focus:outline-none">
+      {children}
+    </h2>
+  );
+}
