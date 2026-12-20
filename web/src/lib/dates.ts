@@ -26,3 +26,11 @@ export function formatInstant(ts: string, opts: Intl.DateTimeFormatOptions = { d
   const d = new Date(ts);
   return Number.isNaN(d.getTime()) ? ts : d.toLocaleString(undefined, opts);
 }
+
+/** A photo's own date and time ("2024-07-14T20:30:05", no zone) as written, with no shift. */
+export function formatLocal(ts: string, opts: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" }): string {
+  const m = ts.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m) return ts;
+  const [y, mo, d, h, mi] = m.slice(1).map(Number) as [number, number, number, number, number];
+  return new Date(y, mo - 1, d, h, mi).toLocaleString(undefined, opts);
+}

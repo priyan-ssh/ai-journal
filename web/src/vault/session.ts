@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { getVaultStatus, lock, sendActivity, type VaultStatus } from "../api";
+import { revokeAllPhotos } from "../photos/blobs";
 
 export const vaultKey = ["vault", "status"] as const;
 
@@ -10,6 +11,7 @@ export const notifyOtherTabs = () => channel?.postMessage("changed");
 
 /** Everything cached for the journal goes. The vault status itself stays. */
 export function forgetJournalData(qc: QueryClient) {
+  revokeAllPhotos(); // pictures are held as blob: URLs; none may outlive the unlocked journal
   void qc.cancelQueries({ predicate: (q) => q.queryKey[0] !== "vault" });
   qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "vault" });
 }

@@ -140,6 +140,16 @@ export class Autosaver<T> {
     if (!this.blocked && !this.inflight && !this.retrying) this.schedule();
   }
 
+  /** Count the text as changed though it is not, so that the next save stores it: an empty draft that a photo needs. */
+  touch(): void {
+    if (this.disposed) return;
+    this.version++;
+    this.lastChangeAt = this.deps.clock.now();
+    this.firstDirtyAt ??= this.lastChangeAt;
+    this.notify();
+    if (!this.blocked && !this.inflight && !this.retrying) this.schedule();
+  }
+
   /** Save the newest text now. Resolves true once the server has it, false if it could not. */
   flush(): Promise<boolean> {
     if (this.blocked) return Promise.resolve(false);

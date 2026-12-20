@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/priyan-ssh/ai-journal/internal/media"
 	"github.com/priyan-ssh/ai-journal/internal/store"
 	"github.com/priyan-ssh/ai-journal/internal/vault"
 )
@@ -45,12 +46,15 @@ func newClockEnv(t *testing.T, idle time.Duration) (*env, *clock) {
 	c := &clock{t: time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC)}
 	e := &env{logs: &bytes.Buffer{}}
 	log := slog.New(slog.NewTextHandler(e.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	vlt, err := vault.New(t.Context(), t.TempDir(), vault.Options{Logger: log, KDF: fastKDF, Now: c.Now, IdleTimeout: idle, CheckEvery: time.Hour})
+	e.dir = t.TempDir()
+	files := media.NewFiles(e.dir)
+	vlt, err := vault.New(t.Context(), e.dir, vault.Options{Logger: log, KDF: fastKDF, Now: c.Now, IdleTimeout: idle, CheckEvery: time.Hour, AfterOpen: PhotoCleanup(files, log)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { vlt.Shutdown(t.Context()) })
-	e.srv = New(Options{Port: port, UI: fstest.MapFS{"index.html": {Data: []byte("x")}}, Logger: log, Vault: vlt})
+	e.vlt = vlt
+	e.srv = New(Options{Port: port, UI: fstest.MapFS{"index.html": {Data: []byte("x")}}, Logger: log, Vault: vlt, Files: files})
 	return e, c
 }
 

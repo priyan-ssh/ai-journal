@@ -6,7 +6,7 @@
 // server does not have yet, keeps trying to save it, and hands it back when
 // the editor returns after unlocking. A session that is saved and not shown is
 // dropped at once.
-import { ApiError, deleteDraft, publishDraft, putDraft, type Draft, type DraftBody } from "../api";
+import { ApiError, deleteDraft, publishDraft, putDraft, type Draft, type DraftBody, type PhotoTarget } from "../api";
 import { uuidv7 } from "../lib/ids";
 import { tzOffsetMin } from "../lib/dates";
 import { beforeNavigate } from "../router";
@@ -56,6 +56,8 @@ export class EditorSession {
   /** Changes whenever anything shown by the page changes; for useSyncExternalStore. */
   version = 0;
   private takeover: boolean;
+  /** The server holds a draft of this editor, so photos can be attached to it. */
+  private draftStored: boolean;
   private listeners = new Set<() => void>();
 
   constructor(init: SessionInit) {
@@ -65,6 +67,7 @@ export class EditorSession {
     this.base = init.base;
     this.published = init.published;
     this.takeover = !!init.fromDraft && !init.resumeEditor;
+    this.draftStored = !!init.fromDraft;
     this.saver = new Autosaver<Fields>(
       {
         clock: realClock,
@@ -99,6 +102,18 @@ export class EditorSession {
     return this.saver.publish();
   }
 
+  /**
+   * Where a new photo goes: the entry, or for a new entry the draft, which
+   * must exist on the server first (even with no text yet). null if it could not be stored.
+   */
+  async photoTarget(): Promise<PhotoTarget | null> {
+    if (!this.entryId && !this.draftStored) {
+      this.saver.touch();
+      if (!(await this.saver.flush())) return null;
+    }
+    return this.entryId ? { entry_id: this.entryId } : { draft_id: this.draftId };
+  }
+
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn);
     return () => void this.listeners.delete(fn);
@@ -128,6 +143,7 @@ export class EditorSession {
     try {
       await putDraft(this.draftId, body, keepalive && small);
       this.takeover = false;
+      this.draftStored = true;
       return { kind: "saved" };
     } catch (e) {
       return classify(e);
@@ -197,6 +213,7 @@ export class EditorSession {
     this.base = null;
     this.newEntryId = uuidv7();
     this.published = null;
+    this.draftStored = false; // the stored one belongs to the old entry
     this.takeover = true;
     if (storedDraftSeq) this.saver.raiseSeq(storedDraftSeq);
     this.saver.unblock();

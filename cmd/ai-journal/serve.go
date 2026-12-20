@@ -11,6 +11,7 @@ import (
 
 	"github.com/priyan-ssh/ai-journal/internal/api"
 	"github.com/priyan-ssh/ai-journal/internal/datadir"
+	"github.com/priyan-ssh/ai-journal/internal/media"
 	"github.com/priyan-ssh/ai-journal/internal/vault"
 	"github.com/priyan-ssh/ai-journal/web"
 )
@@ -29,7 +30,11 @@ func serve(ctx context.Context, cfg config, log *slog.Logger, ready func(addr st
 
 	// The vault looks at the files and opens a plain journal, if that is what
 	// is there. It never creates one: the first run waits for the owner's choice.
-	vlt, err := vault.New(ctx, dir.Path(), vault.Options{Logger: log, IdleTimeout: cfg.idleTimeout})
+	files := media.NewFiles(dir.Path())
+	vlt, err := vault.New(ctx, dir.Path(), vault.Options{
+		Logger: log, IdleTimeout: cfg.idleTimeout,
+		AfterOpen: api.PhotoCleanup(files, log),
+	})
 	if err != nil {
 		return err
 	}
@@ -41,7 +46,7 @@ func serve(ctx context.Context, cfg config, log *slog.Logger, ready func(addr st
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 
-	apiServer := api.New(api.Options{Port: port, UI: web.UI(), Logger: log, Vault: vlt})
+	apiServer := api.New(api.Options{Port: port, UI: web.UI(), Logger: log, Vault: vlt, Files: files})
 	hs := &http.Server{
 		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,

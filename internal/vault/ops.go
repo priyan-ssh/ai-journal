@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/awnumar/memguard"
+	"github.com/priyan-ssh/ai-journal/internal/media"
 	"github.com/priyan-ssh/ai-journal/internal/sqlite"
 	"github.com/priyan-ssh/ai-journal/internal/store"
 )
@@ -137,7 +138,9 @@ func (m *Manager) Unlock(ctx context.Context, c Credential) error {
 		}
 		return err
 	}
+	note := m.afterOpen(ctx, st)
 	m.publish(st, key)
+	m.addNotice(note)
 	return nil
 }
 
@@ -242,6 +245,9 @@ func (m *Manager) createPlain(ctx context.Context) error {
 func (m *Manager) removeNew() {
 	for _, n := range []string{newDBName, newDBName + "-wal", newDBName + "-shm", vaultTmpName} {
 		os.Remove(m.path(n))
+	}
+	for _, d := range photoDirs {
+		os.RemoveAll(m.path(d + newSuffix))
 	}
 }
 
@@ -368,7 +374,8 @@ func (m *Manager) expire(p *pending) {
 	p.wipe()
 }
 
-// checkSpace requires room for the new copy and its write-ahead log.
+// checkSpace requires room for the new copy and its write-ahead log, and for
+// an encrypted copy of every photo: the plain ones stay until the commit.
 func (m *Manager) checkSpace() error {
 	var size int64
 	for _, n := range []string{dbName, dbName + "-wal"} {
@@ -376,11 +383,12 @@ func (m *Manager) checkSpace() error {
 			size += fi.Size()
 		}
 	}
+	photos := media.DirBytes(m.dir)
 	free, err := freeBytes(m.dir)
 	if err != nil {
 		return err
 	}
-	if free < uint64(2*size)+64<<20 {
+	if free < uint64(2*size)+uint64(photos+photos/50)+64<<20 {
 		return ErrNoSpace
 	}
 	return nil
@@ -391,7 +399,9 @@ type Result struct {
 	// Removed counts readable copies deleted; Failed names those that could
 	// not be, which the next start retries.
 	Removed int
-	Failed  []string
+	// Photos counts readable photo files deleted, which are not part of Removed.
+	Photos int
+	Failed []string
 }
 
 // Confirm is the second step: the owner retypes the groups asked for, and
@@ -540,7 +550,7 @@ func (m *Manager) commitAndOpen(ctx context.Context, key *memguard.LockedBuffer,
 		m.mu.Unlock()
 		return nil, &ProblemError{*d.problem}
 	}
-	removed, failed := removePlainLeftovers(m.dir, m.o.step)
+	removed, photos, failed := removePlainLeftovers(m.dir, m.o.step)
 	st, err := store.Open(ctx, m.dir, key.Bytes())
 	if err != nil {
 		// The files are right; opening failed for another reason. Stay locked.
@@ -551,9 +561,11 @@ func (m *Manager) commitAndOpen(ctx context.Context, key *memguard.LockedBuffer,
 		m.mu.Unlock()
 		return nil, err
 	}
+	note := m.afterOpen(ctx, st)
 	m.publish(st, key)
 	m.mu.Lock()
 	m.notice = noticeFor(disk{failed: failed})
 	m.mu.Unlock()
-	return &Result{Removed: removed, Failed: failed}, nil
+	m.addNotice(note)
+	return &Result{Removed: removed, Photos: photos, Failed: failed}, nil
 }

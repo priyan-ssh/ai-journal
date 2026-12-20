@@ -19,6 +19,9 @@ const (
 
 const maxBodyBytes = 2 << 20
 
+// uploadPath is the one route whose body is not JSON: a photo, as raw bytes.
+const uploadPath = "/api/media"
+
 // A browser tab on any website can send requests to 127.0.0.1, so every request
 // is checked: Host (against DNS rebinding), Origin and Sec-Fetch-Site (against
 // cross-site requests), and a custom header on writes. No CORS headers are ever
@@ -62,9 +65,13 @@ func (s *Server) guard(next http.Handler) http.Handler {
 				return
 			}
 			if r.Method != http.MethodDelete {
+				want := "application/json"
+				if isUpload(r) {
+					want = "application/octet-stream"
+				}
 				mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-				if err != nil || mt != "application/json" {
-					writeError(w, http.StatusUnsupportedMediaType, codeUnsupportedType, "content type must be application/json")
+				if err != nil || mt != want {
+					writeError(w, http.StatusUnsupportedMediaType, codeUnsupportedType, "content type must be "+want)
 					return
 				}
 			}
@@ -73,10 +80,16 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 
-		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		limit := int64(maxBodyBytes)
+		if isUpload(r) {
+			limit = MaxUploadBytes
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		next.ServeHTTP(w, r)
 	})
 }
+
+func isUpload(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Path == uploadPath }
 
 // recoverPanics turns a panic into a 500. Only the type of the panic value is
 // logged, because the value itself could contain journal text.

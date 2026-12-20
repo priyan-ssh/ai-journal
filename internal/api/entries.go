@@ -112,5 +112,6 @@ func (s *Server) deleteEntry(w http.ResponseWriter, r *http.Request, st *store.S
 		s.writeStoreError(w, err)
 		return
 	}
+	s.removeDeleted(r.Context(), st) // the entry's photos went with it
 	w.WriteHeader(http.StatusNoContent)
 }

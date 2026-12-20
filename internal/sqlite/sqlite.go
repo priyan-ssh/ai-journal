@@ -59,6 +59,9 @@ func dsn(path string) string {
 	q.Set("_busy_timeout", "5000")
 	q.Set("_foreign_keys", "1")
 	q.Set("_journal_mode", "WAL")
+	// Every commit reaches the disk before it is reported. The driver's default
+	// in WAL mode, NORMAL, can lose the last commits in a power cut.
+	q.Set("_synchronous", "FULL")
 	q.Set("_txlock", "immediate")
 	return "file:" + (&url.URL{Path: path}).EscapedPath() + "?" + q.Encode()
 }

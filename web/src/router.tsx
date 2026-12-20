@@ -66,9 +66,20 @@ export function beforeNavigate(fn: () => Promise<unknown>): () => void {
   return () => void before.delete(fn);
 }
 
+// Reasons to ask before leaving a page, such as photos still being added.
+const guards = new Set<() => string | null>();
+export function askBeforeLeaving(reason: () => string | null): () => void {
+  guards.add(reason);
+  return () => void guards.delete(reason);
+}
+
 /** Go to a path inside the app, after saving what is unsaved (waiting at most 3 s). */
 export async function navigate(to: string, opts: { replace?: boolean } = {}): Promise<void> {
   if (!opts.replace) {
+    for (const g of guards) {
+      const reason = g();
+      if (reason && !window.confirm(reason)) return;
+    }
     await Promise.race([Promise.allSettled([...before].map((f) => f())), new Promise((r) => setTimeout(r, 3000))]);
   }
   if (to !== location.pathname + location.search) {

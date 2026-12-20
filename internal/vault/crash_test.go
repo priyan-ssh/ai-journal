@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/priyan-ssh/ai-journal/internal/media"
 	"github.com/priyan-ssh/ai-journal/internal/store"
 )
 
@@ -124,7 +125,8 @@ func seedDir(t *testing.T) (dir string, want journalData) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = journalData{entries: map[string]store.Entry{}}
+	want = journalData{entries: map[string]store.Entry{}, photos: map[string][3][]byte{}}
+	files := media.NewFiles(cp)
 	page, _, _ := st.ListEntries(ctx, 100, "")
 	for _, s := range page {
 		e, err := st.GetEntry(ctx, s.ID)
@@ -132,6 +134,32 @@ func seedDir(t *testing.T) (dir string, want journalData) {
 			t.Fatal(err)
 		}
 		want.entries[e.ID] = e
+		ms, err := st.ListMedia(ctx, store.MediaOf{EntryID: e.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range ms {
+			var d [3][]byte
+			for k, kind := range []media.Kind{media.KindOriginal, media.KindScreen, media.KindThumb} {
+				if d[k], err = files.Read(kind, row.ID, [3]media.Ref{row.Original, row.Screen, row.Thumb}[k], nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want.photos[row.ID] = d
+		}
+	}
+	if ms, _ := st.ListMedia(ctx, store.MediaOf{DraftID: "0193abcd-0000-7000-8000-0000000000d2"}); len(ms) != 1 {
+		t.Fatalf("the draft's photo is missing: %d", len(ms))
+	} else {
+		row := ms[0]
+		var d [3][]byte
+		for k, kind := range []media.Kind{media.KindOriginal, media.KindScreen, media.KindThumb} {
+			d[k], _ = files.Read(kind, row.ID, [3]media.Ref{row.Original, row.Screen, row.Thumb}[k], nil)
+		}
+		want.photos[row.ID] = d
+	}
+	if len(want.photos) != 5 {
+		t.Fatalf("%d photos seeded, want 5", len(want.photos))
 	}
 	rel()
 	want.summary = mustCheck(t, filepath.Join(cp, dbName), nil)
@@ -145,6 +173,13 @@ func seedDir(t *testing.T) (dir string, want journalData) {
 func copyDir(t *testing.T, from, to string) {
 	t.Helper()
 	for _, n := range names(t, from) {
+		if fi, err := os.Stat(filepath.Join(from, n)); err == nil && fi.IsDir() {
+			if err := os.MkdirAll(filepath.Join(to, n), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			copyDir(t, filepath.Join(from, n), filepath.Join(to, n))
+			continue
+		}
 		if err := os.WriteFile(filepath.Join(to, n), read(t, from, n), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -155,12 +190,17 @@ func TestCrashDuringEncrypt(t *testing.T) {
 	for _, tc := range []crashCase{
 		{"encrypt", "plain-closed", false},
 		{"encrypt", "exported", false},
+		{"encrypt", "media-file-written", false},
+		{"encrypt", "media-copied", false},
 		{"encrypt", "verified", false},
 		{"encrypt", "vault-tmp-written", false},
 		{"encrypt", "vault-committed", true},
 		{"encrypt", "sidecars-removed", true},
+		{"encrypt", "media-old-moved", true},
+		{"encrypt", "media-new-moved", true},
 		{"encrypt", "db-installed", true},
 		{"encrypt", "leftover-removed", true},
+		{"encrypt", "photo-leftover-removed", true},
 	} {
 		t.Run(tc.step, func(t *testing.T) {
 			dir, want := seedDir(t)
@@ -176,6 +216,11 @@ func TestCrashDuringEncrypt(t *testing.T) {
 					t.Fatal("reports encrypted")
 				}
 				verifyData(t, m, want)
+				for _, d := range []string{"media.new", "thumbs.new", "media.old", "thumbs.old"} {
+					if exists(filepath.Join(dir, d)) {
+						t.Errorf("%s kept", d)
+					}
+				}
 				if exists(filepath.Join(dir, newDBName)) || exists(filepath.Join(dir, vaultName)) || exists(filepath.Join(dir, vaultTmpName)) {
 					t.Errorf("leftovers kept: %v", names(t, dir))
 				}
@@ -203,9 +248,12 @@ func TestCrashDuringEncrypt(t *testing.T) {
 				t.Errorf("readable data in %v", found)
 			}
 			for _, n := range names(t, dir) {
-				if strings.HasPrefix(n, "journal.pre-v") || n == newDBName || n == vaultTmpName {
+				if strings.HasPrefix(n, "journal.pre-v") || n == newDBName || n == vaultTmpName || strings.HasSuffix(n, ".old") || strings.HasSuffix(n, ".new") {
 					t.Errorf("leftover %s", n)
 				}
+			}
+			if found := scanPlainImages(t, dir); len(found) != 0 {
+				t.Errorf("plain photo files in %v", found)
 			}
 		})
 	}

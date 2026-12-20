@@ -37,17 +37,20 @@ type Draft struct {
 	EditorID      string  `json:"editor_id"`
 	Seq           int64   `json:"seq"`
 	UpdatedAt     string  `json:"updated_at"`
+	// PhotoCount is how many photos hang on this draft; they are published, or discarded, with it.
+	PhotoCount int `json:"photo_count"`
 }
 
 // DraftSummary is a draft as listed: the text is cut short.
 type DraftSummary struct {
-	ID        string  `json:"id"`
-	EntryID   *string `json:"entry_id"`
-	Title     string  `json:"title"`
-	Snippet   string  `json:"snippet"`
-	EntryDate string  `json:"entry_date"`
-	Seq       int64   `json:"seq"`
-	UpdatedAt string  `json:"updated_at"`
+	ID         string  `json:"id"`
+	EntryID    *string `json:"entry_id"`
+	Title      string  `json:"title"`
+	Snippet    string  `json:"snippet"`
+	EntryDate  string  `json:"entry_date"`
+	Seq        int64   `json:"seq"`
+	UpdatedAt  string  `json:"updated_at"`
+	PhotoCount int     `json:"photo_count"`
 }
 
 // DraftWrite is one autosave.
@@ -65,14 +68,14 @@ type DraftWrite struct {
 	Takeover bool
 }
 
-const draftColumns = "id, entry_id, title, content, entry_date, tz_offset_min, base_updated_at, editor_id, seq, updated_at"
+const draftColumns = "id, entry_id, title, content, entry_date, tz_offset_min, base_updated_at, editor_id, seq, updated_at, (SELECT count(*) FROM media WHERE draft_id = drafts.id)"
 
 func scanDraft(row scanner) (Draft, error) {
 	var d Draft
 	var entryID, title, base sql.NullString
 	var date sql.NullString
 	var tz sql.NullInt64
-	if err := row.Scan(&d.ID, &entryID, &title, &d.Content, &date, &tz, &base, &d.EditorID, &d.Seq, &d.UpdatedAt); err != nil {
+	if err := row.Scan(&d.ID, &entryID, &title, &d.Content, &date, &tz, &base, &d.EditorID, &d.Seq, &d.UpdatedAt, &d.PhotoCount); err != nil {
 		return Draft{}, err
 	}
 	d.Title, d.EntryDate = title.String, date.String
@@ -200,7 +203,8 @@ func (s *Store) GetDraft(ctx context.Context, id string) (Draft, error) {
 // only between typing and saving.
 func (s *Store) ListDrafts(ctx context.Context) ([]DraftSummary, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, entry_id, title, substr(content, 1, 200), entry_date, seq, updated_at
+		`SELECT id, entry_id, title, substr(content, 1, 200), entry_date, seq, updated_at,
+		        (SELECT count(*) FROM media WHERE draft_id = drafts.id)
 		 FROM drafts ORDER BY updated_at DESC, id DESC LIMIT 500`)
 	if err != nil {
 		return nil, err
@@ -210,7 +214,7 @@ func (s *Store) ListDrafts(ctx context.Context) ([]DraftSummary, error) {
 	for rows.Next() {
 		var d DraftSummary
 		var entryID, title, date sql.NullString
-		if err := rows.Scan(&d.ID, &entryID, &title, &d.Snippet, &date, &d.Seq, &d.UpdatedAt); err != nil {
+		if err := rows.Scan(&d.ID, &entryID, &title, &d.Snippet, &date, &d.Seq, &d.UpdatedAt, &d.PhotoCount); err != nil {
 			return nil, err
 		}
 		d.Title, d.EntryDate = title.String, date.String
@@ -222,8 +226,37 @@ func (s *Store) ListDrafts(ctx context.Context) ([]DraftSummary, error) {
 	return list, rows.Err()
 }
 
+// DeleteDraft deletes a draft. A draft that has photos is refused with
+// ErrDraftHasPhotos: use DiscardDraft once the owner has agreed to lose them.
 func (s *Store) DeleteDraft(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM drafts WHERE id = ?`, id)
+	return s.deleteDraft(ctx, id, false)
+}
+
+// DiscardDraft deletes a draft together with its photos' rows. Their files are
+// listed for removal (see PendingRemovals) in the same transaction.
+func (s *Store) DiscardDraft(ctx context.Context, id string) error {
+	return s.deleteDraft(ctx, id, true)
+}
+
+func (s *Store) deleteDraft(ctx context.Context, id string, withPhotos bool) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var photos int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM media WHERE draft_id = ?`, id).Scan(&photos); err != nil {
+		return err
+	}
+	if photos > 0 {
+		if !withPhotos {
+			return ErrDraftHasPhotos
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM media WHERE draft_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM drafts WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -232,7 +265,7 @@ func (s *Store) DeleteDraft(ctx context.Context, id string) error {
 	} else if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // Publish is a draft turned into an entry.
@@ -293,6 +326,11 @@ func (s *Store) PublishDraft(ctx context.Context, id string, p Publish) (e Entry
 		return Entry{}, false, errors.Join(ErrConflict, tx.Commit()) // keep the draft
 	}
 	if err != nil {
+		return Entry{}, false, err
+	}
+	// The photos go with the text, in this same transaction: after a crash they
+	// are on the entry, or still on the draft, never on neither.
+	if _, err := tx.ExecContext(ctx, `UPDATE media SET entry_id = ?, draft_id = NULL WHERE draft_id = ?`, e.ID, id); err != nil {
 		return Entry{}, false, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM drafts WHERE id = ?`, id); err != nil {

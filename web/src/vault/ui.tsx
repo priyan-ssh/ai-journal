@@ -6,11 +6,12 @@ const focusRing =
 export function Button({
   variant = "primary",
   ...props
-}: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "primary" | "secondary" | "danger" }) {
+}: React.ComponentProps<"button"> & { variant?: "primary" | "secondary" | "danger" }) {
   const styles = {
     primary: "bg-indigo-700 text-white hover:bg-indigo-800 dark:bg-indigo-300 dark:text-indigo-950 dark:hover:bg-indigo-200",
+    // aria-pressed marks the chosen one of a group (Write / Preview), as aria-current does in the navigation.
     secondary:
-      "border border-stone-300 hover:bg-stone-100 dark:border-stone-700 dark:hover:bg-stone-900",
+      "border border-stone-300 hover:bg-stone-100 aria-pressed:bg-stone-200 dark:border-stone-700 dark:hover:bg-stone-900 dark:aria-pressed:bg-stone-800",
     danger: "bg-red-800 text-white hover:bg-red-900 dark:bg-red-200 dark:text-red-950 dark:hover:bg-red-100",
   }[variant];
   return (

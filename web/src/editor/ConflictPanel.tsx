@@ -121,6 +121,7 @@ export function ConflictPanel({ session, code }: { session: EditorSession; code:
         <Button variant="secondary" disabled={busy || theirs.kind === "loading"} onClick={() => void asNew()}>
           Save mine as a new entry
         </Button>
+        {session.entryId && <p className="basis-full text-sm">Photos are not copied: those added to the entry stay with the original.</p>}
         {gone && (
           <Button variant="secondary" disabled={busy} onClick={() => setConfirm("discard")}>
             Discard my text

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/priyan-ssh/ai-journal/internal/media"
 	"github.com/priyan-ssh/ai-journal/internal/sqlite"
 	"github.com/priyan-ssh/ai-journal/internal/store"
 )
@@ -128,6 +130,7 @@ func wantState(t *testing.T, m *Manager, want State) {
 type journalData struct {
 	entries map[string]store.Entry
 	summary sqlite.Summary
+	photos  map[string][3][]byte // photo id: original, screen, thumb
 }
 
 // seedPlain fills the open plain journal: see seed.
@@ -161,7 +164,7 @@ func mustCheck(t *testing.T, path string, key []byte) sqlite.Summary {
 // write-ahead log is not merged yet. It also makes a plain pre-migration copy,
 // like the ones the store makes.
 func seed(ctx context.Context, m *Manager, dir string) (journalData, error) {
-	want := journalData{entries: map[string]store.Entry{}}
+	want := journalData{entries: map[string]store.Entry{}, photos: map[string][3][]byte{}}
 	lctx, st, release, err := m.Acquire(ctx)
 	if err != nil {
 		return want, err
@@ -184,6 +187,9 @@ func seed(ctx context.Context, m *Manager, dir string) (journalData, error) {
 		first = e.ID
 	}
 	release()
+	if err := seedPhotos(ctx, m, dir, first, 4, &want); err != nil {
+		return want, err
+	}
 
 	raw, err := sqlite.Open(ctx, filepath.Join(dir, store.DBFile), nil)
 	if err != nil {
@@ -212,6 +218,92 @@ func seed(ctx context.Context, m *Manager, dir string) (journalData, error) {
 		return want, fmt.Errorf("seed summary looks wrong: %+v", want.summary)
 	}
 	return want, nil
+}
+
+// photoBytes is a recognisable plain file: it looks like a JPEG and holds the marker.
+func photoBytes(kind string, n, size int) []byte {
+	b := append([]byte("\xFF\xD8\xFF\xE0"+marker+" "+kind+fmt.Sprint(n)+" "), make([]byte, size)...)
+	for i := len(marker) + 12; i < len(b); i++ {
+		b[i] = byte(i*7 + n)
+	}
+	return b
+}
+
+// seedPhotos adds n photos to the entry, and one to a draft of a new entry, with
+// files in the plain photo folders. One of the originals spans several chunks.
+func seedPhotos(ctx context.Context, m *Manager, dir, entryID string, n int, want *journalData) error {
+	lctx, st, release, err := m.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	files := media.NewFiles(dir)
+	if _, _, err := st.PutDraft(lctx, "0193abcd-0000-7000-8000-0000000000d2", store.DraftWrite{Title: "t", Content: "photos only", EntryDate: "2026-12-18", EditorID: "0193abcd-0000-7000-8000-00000000000a", Seq: 1}); err != nil {
+		return err
+	}
+	for i := 0; i < n+1; i++ {
+		u, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		id := u.String()
+		data := [3][]byte{photoBytes("orig", i, 150_000*(i%2)+3000), photoBytes("screen", i, 9000), photoBytes("thumb", i, 700)}
+		var refs [3]media.Ref
+		for k, kind := range []media.Kind{media.KindOriginal, media.KindScreen, media.KindThumb} {
+			name, err := files.Reserve()
+			if err != nil {
+				return err
+			}
+			if refs[k], err = files.Put(kind, id, name, data[k], nil); err != nil {
+				return err
+			}
+		}
+		if err := files.SyncDirs(); err != nil {
+			return err
+		}
+		nm := store.NewMedia{Media: store.Media{ID: id, Mime: media.MimeJPEG, Width: 40, Height: 30, Original: refs[0], Screen: refs[1], Thumb: refs[2]}}
+		if i < n {
+			nm.EntryID = &entryID
+		} else {
+			d := "0193abcd-0000-7000-8000-0000000000d2"
+			nm.DraftID = &d
+		}
+		if _, err := st.AddMedia(lctx, nm); err != nil {
+			return err
+		}
+		want.photos[id] = data
+	}
+	return nil
+}
+
+// verifyPhotos reads every photo back through the way the server does.
+func verifyPhotos(t *testing.T, m *Manager, want journalData) {
+	t.Helper()
+	ctx, st, w, release, err := m.AcquireFiles(t.Context())
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer release()
+	files := media.NewFiles(m.dir)
+	for id, data := range want.photos {
+		row, err := st.GetMedia(ctx, id)
+		if err != nil {
+			t.Errorf("photo %s: %v", id, err)
+			continue
+		}
+		for k, kind := range []media.Kind{media.KindOriginal, media.KindScreen, media.KindThumb} {
+			ref := [3]media.Ref{row.Original, row.Screen, row.Thumb}[k]
+			got, err := files.Read(kind, id, ref, w)
+			if err != nil || !bytes.Equal(got, data[k]) {
+				t.Errorf("photo %s %s: %v", id, kind, err)
+			}
+		}
+	}
+	if len(want.photos) > 0 {
+		if n, _ := st.PendingRemovals(ctx, 10); len(n) != 0 {
+			t.Errorf("%d files waiting for removal", len(n))
+		}
+	}
 }
 
 // verifyData checks that the open journal holds exactly what was seeded.
@@ -248,6 +340,7 @@ func verifyData(t *testing.T, m *Manager, want journalData) {
 	if err := want.summary.Equal(got); err != nil {
 		t.Errorf("tables differ: %v", err)
 	}
+	verifyPhotos(t, m, want)
 }
 
 // scanFiles returns the names of files in dir that contain text, or start
@@ -270,6 +363,22 @@ func scanFiles(t *testing.T, dir, text string) (found []string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return found
+}
+
+// scanPlainImages finds files that start like the seeded plain photos or any JPEG.
+func scanPlainImages(t *testing.T, dir string) (found []string) {
+	t.Helper()
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, _ := os.ReadFile(p)
+		if bytes.HasPrefix(b, []byte("\xFF\xD8\xFF")) {
+			found = append(found, p)
+		}
+		return nil
+	})
 	return found
 }
 

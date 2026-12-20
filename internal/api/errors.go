@@ -73,6 +73,8 @@ func (s *Server) writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, codeNotFound, "not found: it does not exist, or was already deleted")
 	case errors.Is(err, store.ErrEntryGone):
 		writeError(w, http.StatusNotFound, codeEntryGone, "the entry no longer exists")
+	case errors.Is(err, store.ErrDraftHasPhotos):
+		writeError(w, http.StatusConflict, codeDraftPhotos, "this draft has photos; discarding it deletes them too")
 	case errors.Is(err, store.ErrDraftTaken):
 		writeError(w, http.StatusConflict, codeDraftTaken, "this draft is being edited somewhere else")
 	case errors.Is(err, store.ErrStale):

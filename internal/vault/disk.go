@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/priyan-ssh/ai-journal/internal/media"
 	"github.com/priyan-ssh/ai-journal/internal/store"
 )
 
@@ -21,7 +22,15 @@ const (
 	vaultName    = "vault.json"
 	vaultTmpName = "vault.json.tmp"
 	newDBName    = "journal.new.db"
+
+	// While a journal is being encrypted, its photos are copied, encrypted, into
+	// media.new and thumbs.new. After the commit they take the places of media
+	// and thumbs, which become media.old and thumbs.old and are deleted.
+	newSuffix = ".new"
+	oldSuffix = ".old"
 )
+
+var photoDirs = [...]string{media.MediaDir, media.ThumbsDir}
 
 const plainHeader = "SQLite format 3\x00"
 
@@ -72,6 +81,7 @@ type disk struct {
 	vault   *vaultFile
 	// removed and failed report plain leftovers deleted, or left, by this look.
 	removed int
+	photos  int // photo files deleted from media.old and thumbs.old
 	failed  []string
 }
 
@@ -125,14 +135,21 @@ func inspect(dir string, step func(string)) disk {
 	}
 
 	// 1. Leftovers of an interrupted setup, encryption or passphrase change.
-	if exists(path(newDBName)) || exists(path(vaultTmpName)) {
+	if exists(path(newDBName)) || exists(path(vaultTmpName)) || exists(path(media.MediaDir+newSuffix)) || exists(path(media.ThumbsDir+newSuffix)) {
 		switch {
 		case vaultAbsent:
 			// The vault was never committed, so no key was ever stored: whatever
-			// was being built is useless and the previous state is complete.
+			// was being built is useless and the previous state is complete. The
+			// encrypted photo copies are only ever referenced by that new
+			// database, so they go with it; the plain photos are not touched.
 			for _, n := range []string{newDBName, newDBName + "-wal", newDBName + "-shm", vaultTmpName} {
 				if err := removeIfExists(path(n)); err != nil {
 					return p("io", "Cannot remove the leftover "+n+": "+fsReason(err))
+				}
+			}
+			for _, d := range photoDirs {
+				if err := os.RemoveAll(path(d + newSuffix)); err != nil {
+					return p("io", "Cannot remove the leftover "+d+newSuffix+": "+fsReason(err))
 				}
 			}
 		default:
@@ -173,7 +190,7 @@ func inspect(dir string, step func(string)) disk {
 			"Restore vault.json from a backup of this journal (it is included in every backup). Without it only the original data key could open the database.")
 	}
 	d := disk{state: StateLocked, vault: v}
-	d.removed, d.failed = removePlainLeftovers(dir, step)
+	d.removed, d.photos, d.failed = removePlainLeftovers(dir, step)
 	return d
 }
 
@@ -206,6 +223,9 @@ func rollForward(dir string, step func(string)) (disk, bool) {
 		}
 	}
 	step("sidecars-removed")
+	if err := swapPhotoDirs(dir, step); err != nil {
+		return prob("io", "Cannot put the encrypted photos in place: "+fsReason(err))
+	}
 	if err := os.Rename(path(newDBName), path(dbName)); err != nil {
 		return prob("io", "Cannot move the new database into place: "+fsReason(err))
 	}
@@ -220,7 +240,7 @@ func rollForward(dir string, step func(string)) (disk, bool) {
 // encrypted must not keep: the pre-migration copies made while it was plain.
 // Encrypted copies (made by later migrations) are kept; the file header tells
 // them apart. A failure is returned, not fatal: the next start tries again.
-func removePlainLeftovers(dir string, step func(string)) (removed int, failed []string) {
+func removePlainLeftovers(dir string, step func(string)) (removed, photos int, failed []string) {
 	matches, _ := filepath.Glob(filepath.Join(dir, "journal.pre-v*"))
 	for _, m := range matches {
 		kind, err := headerKind(m)
@@ -238,10 +258,76 @@ func removePlainLeftovers(dir string, step func(string)) (removed int, failed []
 		removed++
 		step("leftover-removed")
 	}
-	if removed > 0 {
+	// The plain photos that an encryption replaced.
+	for _, d := range photoDirs {
+		old := filepath.Join(dir, d+oldSuffix)
+		if !exists(old) {
+			continue
+		}
+		n, err := removeTree(old, step)
+		photos += n
+		if err != nil {
+			failed = append(failed, d+oldSuffix)
+		}
+	}
+	if removed+photos > 0 {
 		syncDir(dir)
 	}
-	return removed, failed
+	return removed, photos, failed
+}
+
+// swapPhotoDirs puts the encrypted photo folders in the place of the plain
+// ones. It only runs once vault.json is committed, and every step can be
+// repeated: media becomes media.old, then media.new becomes media. A folder
+// with no .new beside it has nothing to swap (the journal had no photos, or
+// this was done before the crash).
+func swapPhotoDirs(dir string, step func(string)) error {
+	for _, d := range photoDirs {
+		cur, nw, old := filepath.Join(dir, d), filepath.Join(dir, d+newSuffix), filepath.Join(dir, d+oldSuffix)
+		if !exists(nw) {
+			continue
+		}
+		if exists(cur) {
+			if exists(old) {
+				return fmt.Errorf("%s and %s are both there", d+oldSuffix, d)
+			}
+			if err := os.Rename(cur, old); err != nil {
+				return err
+			}
+			step("media-old-moved")
+		}
+		if err := os.Rename(nw, cur); err != nil {
+			return err
+		}
+		step("media-new-moved")
+	}
+	return syncDir(dir)
+}
+
+// removeTree deletes a folder of readable photos, file by file, so that one
+// failure does not stop the rest. It counts the files removed and returns an
+// error if anything is left.
+func removeTree(root string, step func(string)) (int, error) {
+	var removed int
+	var first error
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0, err
+	}
+	for _, e := range entries {
+		if err := removeFile(filepath.Join(root, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			if first == nil {
+				first = err
+			}
+			continue
+		}
+		removed++
+		step("photo-leftover-removed")
+	}
+	if first == nil {
+		first = os.Remove(root)
+	}
+	return removed, first
 }
 
 // hasData reports whether the file exists and is not empty.

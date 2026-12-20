@@ -399,7 +399,7 @@ func TestMigrationFromPopulatedVersionOne(t *testing.T) {
 			old.Close()
 
 			s := openWith(t, dir, key, all)
-			if v := userVersion(t, s); v != 2 {
+			if v := userVersion(t, s); v != latestVersion(t) {
 				t.Fatalf("user_version = %d", v)
 			}
 			e, err := s.GetEntry(t.Context(), idA)

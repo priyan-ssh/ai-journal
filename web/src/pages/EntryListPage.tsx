@@ -26,7 +26,7 @@ function Drafts() {
 
   async function discard(d: DraftSummary) {
     try {
-      await deleteDraft(d.id);
+      await deleteDraft(d.id, d.photo_count > 0);
     } catch (e) {
       // Already gone is what was wanted.
       if (!(e instanceof ApiError && e.status === 404)) {
@@ -50,7 +50,8 @@ function Drafts() {
             <div className="min-w-0">
               <p className="text-sm">
                 You have unsaved text from {formatInstant(d.updated_at)}
-                {d.entry_id ? " (changes to an entry)" : " (a new entry)"}.
+                {d.entry_id ? " (changes to an entry)" : " (a new entry)"}
+                {d.photo_count > 0 && `, with ${d.photo_count} ${d.photo_count === 1 ? "photo" : "photos"}`}.
               </p>
               <p className="truncate text-sm opacity-80">{d.title || d.snippet || "Empty"}</p>
             </div>
@@ -75,7 +76,8 @@ function Drafts() {
           onCancel={() => setDiscarding(null)}
           onConfirm={() => void discard(discarding)}
         >
-          The text typed on {formatInstant(discarding.updated_at)} will be deleted. This cannot be undone.
+          The text typed on {formatInstant(discarding.updated_at)} will be deleted
+          {discarding.photo_count > 0 && `, together with its ${discarding.photo_count} ${discarding.photo_count === 1 ? "photo" : "photos"}`}. This cannot be undone.
         </ConfirmDialog>
       )}
     </section>

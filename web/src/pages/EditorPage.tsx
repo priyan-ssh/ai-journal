@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ApiError, deleteDraft, getDraft, getEntry, listDrafts, type Draft, type Entry } from "../api";
+import { ApiError, deleteDraft, getDraft, getEntry, listDrafts, type Draft, type Entry, type PhotoTarget } from "../api";
+import { PhotoGallery, usePhotos } from "../photos/PhotoGallery";
 import { ConflictPanel } from "../editor/ConflictPanel";
 import { CodeEditor } from "../editor/CodeEditor";
 import { Markdown } from "../editor/Markdown";
@@ -135,7 +136,7 @@ function DraftOffer({ draft, entry, onChoose }: { draft: Draft; entry: Entry | n
 
   async function discard() {
     try {
-      await deleteDraft(draft.id);
+      await deleteDraft(draft.id, draft.photo_count > 0);
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 404)) {
         setProblem("Could not discard it. Nothing was changed.");
@@ -165,7 +166,8 @@ function DraftOffer({ draft, entry, onChoose }: { draft: Draft; entry: Entry | n
       </div>
       {confirming && (
         <ConfirmDialog title="Discard this unsaved text?" confirmLabel="Discard" onCancel={() => setConfirming(false)} onConfirm={() => void discard()}>
-          The text from {formatInstant(draft.updated_at)} will be deleted. This cannot be undone.
+          The text from {formatInstant(draft.updated_at)} will be deleted
+          {draft.photo_count > 0 && `, together with its ${draft.photo_count} ${draft.photo_count === 1 ? "photo" : "photos"}`}. This cannot be undone.
         </ConfirmDialog>
       )}
     </section>
@@ -215,7 +217,9 @@ function Editor({ session }: { session: EditorSession }) {
   }, [session]);
 
   const st = statusText(session);
-  const empty = !session.entryId && f.title === "" && f.content === "";
+  const target: PhotoTarget = session.entryId ? { entry_id: session.entryId } : { draft_id: session.draftId };
+  const photoCount = usePhotos(target).data?.photos.length ?? 0;
+  const empty = !session.entryId && f.title === "" && f.content === "" && photoCount === 0;
 
   async function done() {
     setClosing(true);
@@ -279,6 +283,7 @@ function Editor({ session }: { session: EditorSession }) {
           {st.detail}
         </p>
       </div>
+      <PhotoGallery target={target} resolveTarget={() => session.photoTarget()} />
     </div>
   );
 }

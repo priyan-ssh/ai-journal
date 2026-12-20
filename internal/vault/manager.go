@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/awnumar/memguard"
+	"github.com/priyan-ssh/ai-journal/internal/media"
 	"github.com/priyan-ssh/ai-journal/internal/sqlite"
 	"github.com/priyan-ssh/ai-journal/internal/store"
 )
@@ -53,6 +54,10 @@ type Options struct {
 	// and while the database is still open. The editor uses this to save the
 	// open draft. They are best effort: errors are logged and locking goes on.
 	BeforeLock []func(context.Context, *store.Store) error
+	// AfterOpen runs when a journal has been opened or unlocked and before the
+	// first request is let in, so nothing else is using it. The photo clean-up
+	// uses this. It returns a notice for the owner, or "". It is best effort.
+	AfterOpen func(context.Context, *store.Store) string
 	// KDF overrides the Argon2id settings for new vaults. Tests only.
 	KDF *KDFParams
 
@@ -81,7 +86,8 @@ type Manager struct {
 	notice     string
 	st         *store.Store
 	key        *memguard.LockedBuffer
-	gateOpen   bool // requests may start
+	mediaKey   *memguard.LockedBuffer // wraps photo file keys; derived from key, never the key itself
+	gateOpen   bool                   // requests may start
 	inflight   int
 	drained    chan struct{}
 	leases     map[*lease]struct{}
@@ -93,7 +99,10 @@ type Manager struct {
 	wg     sync.WaitGroup
 }
 
-type lease struct{ cancel context.CancelFunc }
+type lease struct {
+	cancel  context.CancelFunc
+	wrapper *media.Wrapper // nil for a plain journal or a request that asked for no keys
+}
 
 // New inspects the data folder, which the caller has locked with datadir, and
 // opens a plain journal if that is what is there. It never creates a journal.
@@ -148,13 +157,15 @@ func (m *Manager) refreshLocked(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		note := m.afterOpen(ctx, st)
 		m.publish(st, nil)
+		m.addNotice(note)
 	}
 	for _, f := range d.failed {
 		m.log.Warn("could not remove a readable leftover; will retry at the next start", "file", f)
 	}
-	if d.removed > 0 {
-		m.log.Info("removed readable leftovers from before encryption", "count", d.removed)
+	if d.removed+d.photos > 0 {
+		m.log.Info("removed readable leftovers from before encryption", "count", d.removed, "photos", d.photos)
 	}
 	return nil
 }
@@ -162,12 +173,31 @@ func (m *Manager) refreshLocked(ctx context.Context) error {
 func noticeFor(d disk) string {
 	switch {
 	case len(d.failed) > 0:
-		return "Some unencrypted copies of the journal from before encryption could not be deleted (" +
+		return "Some unencrypted copies of the journal or its photos from before encryption could not be deleted (" +
 			strings.Join(d.failed, ", ") + "). They are still readable. The app will try again the next time it starts."
-	case d.removed > 0:
-		return "Finished removing unencrypted copies of the journal that an earlier encryption left behind."
+	case d.removed+d.photos > 0:
+		return "Finished removing unencrypted copies of the journal and its photos that an earlier encryption left behind."
 	}
 	return ""
+}
+
+func (m *Manager) afterOpen(ctx context.Context, st *store.Store) string {
+	if m.o.AfterOpen == nil {
+		return ""
+	}
+	return m.o.AfterOpen(ctx, st)
+}
+
+func (m *Manager) addNotice(n string) {
+	if n == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.notice != "" {
+		m.notice += " "
+	}
+	m.notice += n
 }
 
 // publish makes st the open journal and lets requests in.
@@ -175,6 +205,12 @@ func (m *Manager) publish(st *store.Store, key *memguard.LockedBuffer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.st, m.key = st, key
+	m.mediaKey = nil
+	if key != nil {
+		if wk, err := media.DeriveWrapKey(key.Bytes()); err == nil {
+			m.mediaKey = memguard.NewBufferFromBytes(wk) // wipes wk
+		}
+	}
 	m.encrypted = key != nil
 	m.state = StateOpen
 	m.gateOpen = true
@@ -234,19 +270,41 @@ func (m *Manager) unavailableLocked() error {
 // back is cancelled if Lock runs out of patience. Call release exactly when
 // done; it is safe to call twice.
 func (m *Manager) Acquire(ctx context.Context) (context.Context, *store.Store, func(), error) {
+	lctx, st, _, release, err := m.acquire(ctx, false)
+	return lctx, st, release, err
+}
+
+// AcquireFiles is Acquire for a request that reads or writes photo files. It
+// also returns the means to wrap and unwrap file keys, or nil for a plain
+// journal. The wrapper stops working when the journal locks, even if the
+// request is still running by then.
+func (m *Manager) AcquireFiles(ctx context.Context) (context.Context, *store.Store, media.KeyWrapper, func(), error) {
+	return m.acquire(ctx, true)
+}
+
+func (m *Manager) acquire(ctx context.Context, files bool) (context.Context, *store.Store, media.KeyWrapper, func(), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.gateOpen {
-		return nil, nil, nil, m.unavailableLocked()
+		return nil, nil, nil, nil, m.unavailableLocked()
 	}
 	if m.idleExpiredLocked() {
 		// A suspended laptop wakes up here before the next timer tick.
 		go m.lockIfIdle()
-		return nil, nil, nil, ErrLocked
+		return nil, nil, nil, nil, ErrLocked
+	}
+	l := &lease{}
+	var kw media.KeyWrapper
+	if files && m.mediaKey != nil {
+		w, err := media.NewKeyWrapper(m.mediaKey.Bytes())
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		l.wrapper, kw = w, w
 	}
 	m.inflight++
 	lctx, cancel := context.WithCancel(ctx)
-	l := &lease{cancel}
+	l.cancel = cancel
 	m.leases[l] = struct{}{}
 	var once sync.Once
 	release := func() {
@@ -261,8 +319,11 @@ func (m *Manager) Acquire(ctx context.Context) (context.Context, *store.Store, f
 			}
 		})
 	}
-	return lctx, m.st, release, nil
+	return lctx, m.st, kw, release, nil
 }
+
+// Dir is the data folder, where photo files live next to the database.
+func (m *Manager) Dir() string { return m.dir }
 
 // Touch records real use. Background polling must not call it. It cannot revive
 // a session that already ran out: the first keypress after the machine slept
@@ -374,11 +435,23 @@ func (m *Manager) lockLocked(ctx context.Context) error {
 		}
 		cancel()
 	}
+	// A request that is still running after the drain has had its chance: it
+	// loses the means to open photo files before the keys go.
+	m.mu.Lock()
+	for l := range m.leases {
+		if l.wrapper != nil {
+			l.wrapper.Close()
+		}
+	}
+	m.mu.Unlock()
 	// Close checkpoints the WAL and waits for any query still running.
 	err := st.Close()
 	key.Destroy() // only after the database is closed: the pool reads this key
 	m.mu.Lock()
-	m.st, m.key = nil, nil
+	if m.mediaKey != nil {
+		m.mediaKey.Destroy()
+	}
+	m.st, m.key, m.mediaKey = nil, nil, nil
 	m.state = StateLocked
 	m.mu.Unlock()
 	if err != nil {

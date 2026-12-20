@@ -59,11 +59,21 @@ func (s *Server) putDraft(w http.ResponseWriter, r *http.Request, st *store.Stor
 	writeJSON(w, http.StatusOK, map[string]any{"draft": d, "applied": applied})
 }
 
+// deleteDraft discards a draft. One with photos is refused (409
+// "draft_has_photos") unless the request says ?photos=delete: the owner has to
+// have been told that the photos go with it.
 func (s *Server) deleteDraft(w http.ResponseWriter, r *http.Request, st *store.Store) {
-	if err := st.DeleteDraft(r.Context(), r.PathValue("id")); err != nil {
+	var err error
+	if r.URL.Query().Get("photos") == "delete" {
+		err = st.DiscardDraft(r.Context(), r.PathValue("id"))
+	} else {
+		err = st.DeleteDraft(r.Context(), r.PathValue("id"))
+	}
+	if err != nil {
 		s.writeStoreError(w, err)
 		return
 	}
+	s.removeDeleted(r.Context(), st)
 	w.WriteHeader(http.StatusNoContent)
 }
 

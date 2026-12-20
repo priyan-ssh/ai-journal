@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError, deleteEntry, getEntry, listMoods } from "../api";
 import { Markdown } from "../editor/Markdown";
+import { PhotoGallery, usePhotos } from "../photos/PhotoGallery";
 import { formatDate, formatInstant } from "../lib/dates";
 import { Link, navigate, paths } from "../router";
 import { Button, ConfirmDialog, ErrorMessage, Notice, PageTitle } from "../vault/ui";
@@ -13,6 +14,7 @@ export function EntryViewPage({ id }: { id: string }) {
   const qc = useQueryClient();
   const { data: entry, error, isPending } = useQuery({ queryKey: ["entry", id], queryFn: () => getEntry(id) });
   const moods = useQuery({ queryKey: ["moods", "entry", id], queryFn: () => listMoods(null, id) });
+  const photoCount = usePhotos({ entry_id: id }).data?.photos.length ?? 0;
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -32,6 +34,7 @@ export function EntryViewPage({ id }: { id: string }) {
       }
     }
     qc.removeQueries({ queryKey: ["entry", id] });
+    qc.removeQueries({ queryKey: ["photos"] });
     void qc.invalidateQueries({ queryKey: ["entries"] });
     void qc.invalidateQueries({ queryKey: ["drafts"] });
     void navigate(paths.entries);
@@ -80,6 +83,7 @@ export function EntryViewPage({ id }: { id: string }) {
       <div className="rounded-lg border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-stone-900">
         {entry.content ? <Markdown>{entry.content}</Markdown> : <p className="text-stone-600 dark:text-stone-400">This entry is empty.</p>}
       </div>
+      <PhotoGallery target={{ entry_id: id }} resolveTarget={async () => ({ entry_id: id })} />
       {moods.data && moods.data.moods.length > 0 && (
         <section aria-labelledby="linked-moods">
           <h3 id="linked-moods" className="mb-2 text-sm font-medium text-stone-600 dark:text-stone-400">
@@ -98,7 +102,9 @@ export function EntryViewPage({ id }: { id: string }) {
       )}
       {confirming && (
         <ConfirmDialog title="Delete this entry?" confirmLabel="Delete entry" busy={busy} onCancel={() => setConfirming(false)} onConfirm={() => void remove()}>
-          <p>The entry and any unsaved drafts of it are deleted for good. Moods linked to it stay, without the link.</p>
+          <p>
+            The entry{photoCount > 0 && `, its ${photoCount} ${photoCount === 1 ? "photo" : "photos"}`} and any unsaved drafts of it are deleted for good. Moods linked to it stay, without the link.
+          </p>
           <Notice>This cannot be undone.</Notice>
         </ConfirmDialog>
       )}

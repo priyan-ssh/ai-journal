@@ -357,3 +357,31 @@ describe("publishing", () => {
     expect(a.getValue()).toBe("mine");
   });
 });
+
+describe("touch (an empty draft that a photo needs)", () => {
+  it("stores the unchanged text, and flush then resolves true", async () => {
+    const { clock, calls, a, ok } = harness({}, "");
+    const done = a.flush();
+    await settle();
+    expect(calls).toHaveLength(0); // nothing changed: flush alone sends nothing
+    await done;
+    a.touch();
+    const flushed = a.flush();
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.value).toBe("");
+    calls[0]?.resolve(ok);
+    expect(await flushed).toBe(true);
+    expect(a.isUnsaved()).toBe(false);
+    expect(clock.pending).toBe(0);
+  });
+
+  it("reports failure when the save cannot be stored", async () => {
+    const { calls, a } = harness();
+    a.touch();
+    const flushed = a.flush();
+    await settle();
+    calls[0]?.resolve({ kind: "blocked", code: "refused", reason: "no" });
+    expect(await flushed).toBe(false);
+  });
+});

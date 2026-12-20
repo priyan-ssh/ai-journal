@@ -397,3 +397,16 @@ func TestExportEncryptedKeepsEverything(t *testing.T) {
 		t.Error("Check opened with the wrong key")
 	}
 }
+
+// "Saved" must survive a power cut, not only a crash of the server.
+func TestCommitsAreSyncedToDisk(t *testing.T) {
+	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "j.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var mode int
+	if err := db.QueryRow("PRAGMA synchronous").Scan(&mode); err != nil || mode != 2 {
+		t.Errorf("synchronous = %d (%v), want 2 (FULL)", mode, err)
+	}
+}

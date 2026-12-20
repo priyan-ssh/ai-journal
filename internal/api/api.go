@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/priyan-ssh/ai-journal/internal/media"
 	"github.com/priyan-ssh/ai-journal/internal/store"
 	"github.com/priyan-ssh/ai-journal/internal/vault"
 )
@@ -21,6 +22,8 @@ type Options struct {
 	Logger *slog.Logger
 	// Vault decides whether the journal is open. The server owns no database.
 	Vault *vault.Manager
+	// Files holds the photos; by default the media and thumbs folders of the vault's data folder.
+	Files *media.Files
 }
 
 type Server struct {
@@ -29,6 +32,9 @@ type Server struct {
 	hosts   map[string]struct{}
 	origins map[string]struct{}
 	vault   *vault.Manager
+	files   *media.Files
+	mem     *media.Budget
+	proc    *media.Processor
 	handler http.Handler
 }
 
@@ -37,9 +43,15 @@ func New(o Options) *Server {
 		log:     o.Logger,
 		ui:      o.UI,
 		vault:   o.Vault,
+		files:   o.Files,
 		hosts:   map[string]struct{}{},
 		origins: map[string]struct{}{},
 	}
+	if s.files == nil {
+		s.files = media.NewFiles(o.Vault.Dir())
+	}
+	s.mem = media.NewBudget(filesMemory)
+	s.proc = media.NewProcessor(media.NewBudget(decodeMemory))
 	for _, name := range []string{"127.0.0.1", "localhost"} {
 		host := name + ":" + strconv.Itoa(o.Port)
 		s.hosts[host] = struct{}{}
@@ -59,6 +71,7 @@ func New(o Options) *Server {
 	mux.HandleFunc("PUT /api/drafts/{id}", s.withStore(s.putDraft))
 	mux.HandleFunc("DELETE /api/drafts/{id}", s.withStore(s.deleteDraft))
 	mux.HandleFunc("POST /api/drafts/{id}/publish", s.withStore(s.publishDraft))
+	s.mediaRoutes(mux)
 	mux.HandleFunc("POST /api/mood", s.withStore(s.createMood))
 	mux.HandleFunc("GET /api/mood", s.withStore(s.listMoods))
 	mux.HandleFunc("GET /api/mood/{id}", s.withStore(s.getMood))

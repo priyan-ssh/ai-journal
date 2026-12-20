@@ -14,6 +14,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/priyan-ssh/ai-journal/internal/media"
 	"github.com/priyan-ssh/ai-journal/internal/store"
 	"github.com/priyan-ssh/ai-journal/internal/vault"
 )
@@ -33,6 +34,8 @@ var fastKDF = &vault.KDFParams{MemoryKiB: 64 * 1024, Iterations: 1, Parallelism:
 type env struct {
 	srv  *Server
 	logs *bytes.Buffer
+	dir  string
+	vlt  *vault.Manager
 }
 
 func newEnv(t *testing.T, withStore bool) *env {
@@ -45,7 +48,9 @@ func newEnv(t *testing.T, withStore bool) *env {
 	}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	// A fresh data folder needs setup; the vault never creates a journal by itself.
-	vlt, err := vault.New(t.Context(), t.TempDir(), vault.Options{Logger: log, KDF: fastKDF, CheckEvery: time.Hour})
+	dir := t.TempDir()
+	files := media.NewFiles(dir)
+	vlt, err := vault.New(t.Context(), dir, vault.Options{Logger: log, KDF: fastKDF, CheckEvery: time.Hour, AfterOpen: PhotoCleanup(files, log)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,8 +74,8 @@ func newEnv(t *testing.T, withStore bool) *env {
 			t.Fatal(err)
 		}
 	}
-	srv := New(Options{Port: port, UI: ui, Logger: log, Vault: vlt})
-	return &env{srv: srv, logs: logs}
+	srv := New(Options{Port: port, UI: ui, Logger: log, Vault: vlt, Files: files})
+	return &env{srv: srv, logs: logs, dir: dir, vlt: vlt}
 }
 
 type req struct {

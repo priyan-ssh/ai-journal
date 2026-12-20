@@ -20,15 +20,27 @@ import (
 //     reopened with the key and compared table by table, and synced.
 //     Crash here: no vault.json exists, so the next start deletes the new
 //     file and the plain journal is exactly as it was.
+//     2b. Every photo file is copied, encrypted under a new random name, into
+//     media.new and thumbs.new (the plain media and thumbs are not touched),
+//     read back and compared by hash, and its new name and wrapped key are
+//     written into journal.new.db only; then that database is checked again.
+//     Crash here: as above, and the next start also deletes media.new and
+//     thumbs.new, which nothing but the new database refers to. This works
+//     while the journal is still locked, without reading any database.
 //  3. vault.json is written as a temporary file, synced, and renamed into
 //     place; the folder is synced. This rename is the commit point. Crash
 //     before it: as above. Crash after it: vault.json and journal.new.db are
 //     both complete, and the next start finishes with step 4.
 //  4. The plain -wal and -shm files are removed, so an old log can never be
-//     applied to the new database, and journal.new.db is renamed over
+//     applied to the new database; media becomes media.old and media.new
+//     becomes media, the same for thumbs; then journal.new.db is renamed over
 //     journal.db. The old plain file disappears in that same atomic step.
-//  5. Plain pre-migration copies (journal.pre-v*) are deleted. If that is cut
-//     short, the next start deletes the rest and says so.
+//     Every rename can be repeated, so a crash between them is finished at
+//     the next start. Until journal.db is replaced, the plain database exists
+//     but is never opened again, because vault.json is committed.
+//  5. Plain pre-migration copies (journal.pre-v*), media.old and thumbs.old
+//     are deleted, file by file. If that is cut short, or a deletion fails,
+//     the next start deletes the rest and the owner is told until it is done.
 //
 // vault.json is in place before the encrypted file takes the name, never
 // after: the reverse order would leave an encrypted journal with no key.
@@ -93,9 +105,22 @@ func (m *Manager) encryptExisting(ctx context.Context, p *pending) (*Result, err
 	if hasData(m.path(newDBName + "-wal")) {
 		return fail(errors.New("vault: the new database was left with a write-ahead log"))
 	}
-	// Photos (1.4): encrypt media/ and thumbs/ under new random names here, and
-	// record them in the new database before the commit below, so that a crash
-	// leaves either the old files with the old database or the new with the new.
+	if err := m.encryptMedia(ctx, key); err != nil {
+		return fail(err)
+	}
+	m.o.step("media-copied")
+	// The database was changed by the photo step: look at it again.
+	got, err = sqlite.Check(ctx, m.path(newDBName), key.Bytes())
+	if err == nil {
+		want.Counts["media_gc"] = 0 // emptied on purpose: those files were in the plain folders
+		err = want.Equal(got)
+	}
+	if err != nil {
+		return fail(fmt.Errorf("vault: verifying the encrypted copy with its photos: %w", err))
+	}
+	if hasData(m.path(newDBName + "-wal")) {
+		return fail(errors.New("vault: the new database was left with a write-ahead log"))
+	}
 	if err := syncDir(m.dir); err != nil {
 		return fail(err)
 	}

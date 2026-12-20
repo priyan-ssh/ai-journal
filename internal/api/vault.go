@@ -291,10 +291,11 @@ func (s *Server) vaultTwoStep(w http.ResponseWriter, r *http.Request, encrypt bo
 		for i, g := range req.Groups {
 			groups[i] = g
 		}
-		// Encrypting a big journal takes longer than the server's write timeout.
-		// It also must not be abandoned because the browser went away: it either
-		// finishes or rolls back by itself, and the UI reads the result from /status.
-		http.NewResponseController(w).SetWriteDeadline(time.Now().Add(15 * time.Minute))
+		// Encrypting a journal with thousands of photos takes longer than any
+		// fixed write timeout. It also must not be abandoned because the browser
+		// went away: it either finishes or rolls back by itself, and the UI reads
+		// the result from /status.
+		http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		res, err := s.vault.Confirm(context.WithoutCancel(r.Context()), encrypt, req.Token, groups)
 		if err != nil {
 			s.writeVaultError(w, err)
@@ -304,6 +305,7 @@ func (s *Server) vaultTwoStep(w http.ResponseWriter, r *http.Request, encrypt bo
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status":          st,
 			"removed_copies":  res.Removed,
+			"removed_photos":  res.Photos,
 			"failed_removals": res.Failed,
 		})
 
@@ -359,6 +361,10 @@ func (s *Server) writeVaultError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, codeWrongState, "that is not possible while the journal is "+string(wrong.State))
 	case errors.Is(err, store.ErrSchemaTooNew):
 		writeError(w, http.StatusConflict, codeWrongState, "This journal was written by a newer version of AI Journal. Update the app to open it.")
+	case errors.Is(err, vault.ErrPhotosDamaged):
+		writeError(w, http.StatusConflict, codePhotosDamaged, "Some photo files are missing or do not match what was stored, so the journal was not encrypted and nothing was changed. Open the entries with missing photos, remove those photos, and try again.")
+	case errors.Is(err, vault.ErrStrayPhotos):
+		writeError(w, http.StatusConflict, codeStrayPhotos, "The photo folders (media and thumbs in the data folder) hold files that are not part of the journal, so the journal was not encrypted and nothing was changed. Move those files elsewhere, or delete them, and try again.")
 	case errors.Is(err, vault.ErrNoSpace):
 		writeError(w, http.StatusInsufficientStorage, codeNoSpace, "There is not enough free disk space to encrypt safely. Free some space, or move the data folder to a bigger disk.")
 	default:
